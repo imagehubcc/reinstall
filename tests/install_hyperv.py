@@ -43,6 +43,8 @@ Resize-VHD -Path $disk -SizeBytes 32GB
 $generation=[int]$env:REINSTALL_HV_GENERATION
 $vm=New-VM -Name $name -Generation $generation -MemoryStartupBytes 4GB -VHDPath $disk `
     -Path $env:REINSTALL_HV_WORK -SwitchName $network.Name
+# A host default that enables ballooning can starve update-initramfs.
+Set-VMMemory -VM $vm -DynamicMemoryEnabled $false -StartupBytes 4GB
 Set-VM -VM $vm -ProcessorCount 4 -AutomaticCheckpointsEnabled $false `
     -AutomaticStartAction Nothing -AutomaticStopAction ShutDown
 if ($generation -eq 2) {
