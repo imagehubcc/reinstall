@@ -39,6 +39,7 @@ class VM:
     target_disk = '/dev/vda'
     install_port = 22
     prepare_guard = ''
+    entry_options = ''
 
     def is_running(self):
         return self.process.poll() is None
@@ -188,12 +189,13 @@ test "$(blockdev --getsize64 __DISK__)" = 34359738368
 test "$(findmnt -n -o SOURCE /)" = __DISK__1
 cd /root/ci-source
 bash reinstall.sh ubuntu 24.04 --username root --ssh-key /root/ci-source/ci-key.pub \
-  --target-disk __DISK__ --ssh-port __PORT__ --boot-size 2GiB __LAYOUT_OPTIONS__ --hold 2
+  --target-disk __DISK__ --ssh-port __PORT__ --boot-size 2GiB __LAYOUT_OPTIONS__ __ENTRY_OPTIONS__ --hold 2
 echo CI_PREPARE_DONE
 '''
         script = (script.replace('__LAYOUT_OPTIONS__', LAYOUTS[self.layout])
                   .replace('__DISK__', self.target_disk)
                   .replace('__PORT__', str(self.install_port))
+                  .replace('__ENTRY_OPTIONS__', self.entry_options)
                   .replace('__PREPARE_GUARD__', self.prepare_guard))
         self.ssh('cat >/root/ci-prepare.sh', script.encode())
         self.ssh('nohup bash /root/ci-prepare.sh >/root/ci-prepare.log 2>&1 </dev/null &')

@@ -68,6 +68,7 @@ qemu-img compare -f qcow2 -F vhdx D:\reinstall-hyperv\ubuntu-base.img D:\reinsta
 Gen 1 BIOS 和 Gen 2 UEFI 虚拟机，各使用一块新的 32 GiB 虚拟硬盘。默认并行，内存不足时加 `--serial`。
 默认布局为 root 12 GiB、`/boot` 2 GiB、`/home` 2 GiB、`/opt` 3 GiB，其余空间给 `/data`。
 还可用 `--layout mount-only` 单独覆盖旧单分区参数。其他布局见 `--help`。
+涉及国内镜像源的更新时，加 `--force-cn` 强制走国内模式，并核对实际生效的 Ubuntu `noble-security` 索引全部来自南京大学镜像。
 
 测试使用自定义 SSH 端口，验证首次启动、内核重装后重启和卸下 NoCloud ISO 后的冷启动，
 并检查固件模式、分区大小、UUID 挂载及文件权限。

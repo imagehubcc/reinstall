@@ -70,8 +70,10 @@ class HyperV(VM):
     target_disk = '/dev/sda'
     install_port = 2222
 
-    def __init__(self, firmware, source, work, layout, base_disk, revision):
+    def __init__(self, firmware, source, work, layout, base_disk, revision, force_cn):
         super().__init__(firmware, source, work, layout)
+        self.force_cn = force_cn
+        self.entry_options = "--force-cn" if force_cn else ""
         self.base_disk = base_disk
         self.revision = revision
         self.name = f'reinstall-{work.parent.name}-{firmware}'
@@ -162,6 +164,18 @@ class HyperV(VM):
             raise RuntimeError(f'{self.name} SSH unavailable: {output}')
         return 255, output
 
+    def verify(self, phase):
+        super().verify(phase)
+        if self.force_cn:
+            _, targets = self.ssh(r"""set -eu
+apt-get indextargets --format '$(URI)' | grep -F '/dists/noble-security/' | sort -u
+""")
+            urls = targets.splitlines()
+            mirrors = ('http://mirror.nju.edu.cn/ubuntu/', 'https://mirror.nju.edu.cn/ubuntu/')
+            if not urls or any(not uri.startswith(mirrors) for uri in urls):
+                raise RuntimeError(f'Unexpected Ubuntu noble-security targets: {urls}')
+            self.note(f'{self.firmware}: {phase}: {len(urls)} noble-security targets use mirror.nju.edu.cn')
+
     def cold_start(self):
         powershell(r"""
             $vm=Get-VM -Id $env:REINSTALL_HV_ID
@@ -182,16 +196,18 @@ def verify_guest(firmware, args, work, revision):
     directory = work / firmware
     directory.mkdir()
     result = {'commit': revision, 'firmware': firmware, 'layout': args.layout,
-              'port': HyperV.install_port, 'passed': False}
+              'port': HyperV.install_port, 'force_cn': args.force_cn, 'passed': False}
     vm = None
     try:
-        vm = HyperV(firmware, args.source, directory, args.layout, args.base, revision)
+        vm = HyperV(firmware, args.source, directory, args.layout, args.base, revision, args.force_cn)
         vm.setup()
         vm.start()
         vm.prepare_install()
         vm.verify('first installed boot')
         vm.maintenance()
         result['passed'] = True
+        if args.force_cn:
+            result['security_mirror'] = 'mirror.nju.edu.cn'
         vm.note('FULL_INSTALL_BOOT_TEST_PASSED')
         vm.ssh('nohup sh -c "sleep 2; poweroff" >/dev/null 2>&1 </dev/null &')
     except Exception as exc:
@@ -212,6 +228,8 @@ def main():
     parser.add_argument('--root', type=Path, default=Path(r'D:\reinstall-hyperv'))
     parser.add_argument('--base', type=Path, help='Ubuntu 24.04 cloud VHDX, defaults to ROOT/base.vhdx')
     parser.add_argument('--layout', choices=LAYOUTS, default='multi-rest')
+    parser.add_argument('--force-cn', action='store_true',
+                        help='Force China mode and verify effective Ubuntu security mirror')
     parser.add_argument('--serial', action='store_true', help='Run one VM at a time')
     args = parser.parse_args()
     if os.name != 'nt' or not ctypes.windll.shell32.IsUserAnAdmin():
