@@ -7,6 +7,7 @@
 | BIOS VPS | 独立 boot、固定大小 root、data 使用剩余空间 | 完整重装、首次启动、内核重装后二次启动 |
 | BIOS 独立服务器 | 硬件 RAID 逻辑盘、独立 boot、固定大小 root、data 使用剩余空间 | 完整重装、驱动核验、首次启动、内核重装后二次启动 |
 | 嵌套 KVM/OVMF UEFI | EFI、独立 boot、固定大小 root、data 使用剩余空间 | 完整重装、首次启动、内核重装后二次启动、持久 NVRAM 冷启动 |
+| 本机 Hyper-V Gen 1 BIOS 和 Gen 2 UEFI | 独立 boot、固定 root、固定 `/home` 和 `/opt`、剩余空间给 `/data` | 完整重装、自定义 SSH 端口、内核重装后重启、卸下启动介质后的冷启动及权限持久性 |
 
 上述环境均核验了：
 

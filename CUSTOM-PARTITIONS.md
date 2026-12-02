@@ -39,9 +39,41 @@ python3 tools/check-upstream.py upstream/main
 git merge upstream/main
 ```
 
-适配冲突后，将本次官方完整提交号写入 `UPSTREAM_COMMIT`，运行测试并完成安装回归，再合入 `main`。
+适配冲突后，将本次官方完整提交号写入 `UPSTREAM_COMMIT` 并提交。运行离线检查及下文的 Hyper-V 安装回归，确认报告通过且指向同一候选提交，再将该提交快进合入 `main`。
 不能只更新版本记录而不合并源码。重点检查分区、文件复制、GRUB、启动参数及 initrd 打包逻辑；
 无 Git 冲突不代表安装兼容，不在重装期间动态合并上游。
+
+## 本机 Hyper-V 安装回归
+
+需要 Windows Hyper-V、可出网的 `Default Switch`、Python 3 和 Git。在管理员 PowerShell 中，从仓库根目录运行：
+
+```powershell
+python -m pip install paramiko pycdlib
+python tests/install_hyperv.py --ref HEAD
+```
+
+日常重跑只需执行第二行。`--ref` 可传提交号或分支名。脚本锁定该提交后用 `git archive` 导出源码，
+未提交的改动不会送入虚拟机。也可以从可信的维护检出运行测试驱动，以 `--source` 指向另一个候选检出。
+
+默认复用 `D:\reinstall-hyperv\base.vhdx`，其内容须为能从 BIOS 和 UEFI 启动的 Ubuntu 24.04 x86_64 官方云镜像。
+首次准备时，从 [Ubuntu 云镜像发布目录](https://cloud-images.ubuntu.com/releases/noble/release/)
+下载 `ubuntu-24.04-server-cloudimg-amd64.img` 和 `SHA256SUMS`。核对 SHA-256，将镜像保存为下列路径后执行：
+
+```powershell
+qemu-img convert -f qcow2 -O vhdx -o subformat=dynamic D:\reinstall-hyperv\ubuntu-base.img D:\reinstall-hyperv\base.vhdx
+qemu-img compare -f qcow2 -F vhdx D:\reinstall-hyperv\ubuntu-base.img D:\reinstall-hyperv\base.vhdx
+```
+
+也可以用 `--base` 指定已准备好的独立 VHDX。每轮在 `D:\reinstall-hyperv\<提交前缀>-<运行编号>` 下分别创建
+Gen 1 BIOS 和 Gen 2 UEFI 虚拟机，各使用一块新的 32 GiB 虚拟硬盘。默认并行，内存不足时加 `--serial`。
+默认布局为 root 12 GiB、`/boot` 2 GiB、`/home` 2 GiB、`/opt` 3 GiB，其余空间给 `/data`。
+还可用 `--layout mount-only` 单独覆盖旧单分区参数。其他布局见 `--help`。
+
+测试使用自定义 SSH 端口，验证首次启动、内核重装后重启和卸下 NoCloud ISO 后的冷启动，
+并检查固件模式、分区大小、UUID 挂载及文件权限。
+每轮根目录的 `result.json` 记录提交号和两组结果，`bios`、`uefi` 子目录存放安装和测试日志。
+两组通过时命令返回 0。成功的虚拟机会关机，失败的虚拟机保留现场。
+复查完毕后可在 Hyper-V 管理器删除该轮虚拟机，再清理对应目录。
 
 ## 测试与打包
 

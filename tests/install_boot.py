@@ -36,6 +36,13 @@ def run(args, **kwargs):
 
 
 class VM:
+    target_disk = '/dev/vda'
+    install_port = 22
+    prepare_guard = ''
+
+    def is_running(self):
+        return self.process.poll() is None
+
     def __init__(self, firmware, source, work, layout):
         self.firmware, self.source, self.work = firmware, source.resolve(), work.resolve()
         self.layout = layout
@@ -92,8 +99,8 @@ class VM:
         deadline = time.monotonic() + seconds
         last_note = 0
         while time.monotonic() < deadline:
-            if self.process.poll() is not None:
-                raise RuntimeError('QEMU exited unexpectedly; inspect serial.log')
+            if not self.is_running():
+                raise RuntimeError('Guest exited unexpectedly; inspect VM logs')
             try:
                 code, output = self.ssh(command, timeout=35, check=False)
                 if code == 0 and expected in output:
@@ -106,7 +113,7 @@ class VM:
                 self.note(f'Waiting for {expected} ({int(deadline-time.monotonic())}s remaining)')
                 last_note = time.monotonic()
             time.sleep(8)
-        raise TimeoutError(f'Timed out waiting for {expected}; see test.log and serial.log')
+        raise TimeoutError(f'Timed out waiting for {expected}; see test.log and other VM logs')
 
     def setup(self):
         self.note(f'Preparing isolated {self.firmware} guest')
@@ -164,6 +171,10 @@ class VM:
         self.qemu_log = open(self.work / 'qemu.log', 'ab')
         self.process = subprocess.Popen(args, stdout=self.qemu_log, stderr=subprocess.STDOUT)
 
+    def use_installer_port(self):
+        # QEMU forwards the same host port throughout the test.
+        pass
+
     def prepare_install(self):
         self.wait('test -f /var/lib/cloud/instance/boot-finished && echo BOOTSTRAP_READY', 'BOOTSTRAP_READY', 900)
         self.ssh('mkdir -p /root/ci-source')
@@ -171,20 +182,25 @@ class VM:
         self.ssh('cat >/root/ci-source/ci-key.pub', self.key.with_suffix('.pub').read_bytes())
         script = r'''#!/bin/bash
 set -euo pipefail
-test "$(blockdev --getsize64 /dev/vda)" = 34359738368
-test "$(findmnt -n -o SOURCE /)" = /dev/vda1
-cd /root/ci-source
 trap 'echo CI_INSTALL_FAILED' ERR
+__PREPARE_GUARD__
+test "$(blockdev --getsize64 __DISK__)" = 34359738368
+test "$(findmnt -n -o SOURCE /)" = __DISK__1
+cd /root/ci-source
 bash reinstall.sh ubuntu 24.04 --username root --ssh-key /root/ci-source/ci-key.pub \
-  --target-disk /dev/vda --boot-size 2GiB __LAYOUT_OPTIONS__ --hold 2
+  --target-disk __DISK__ --ssh-port __PORT__ --boot-size 2GiB __LAYOUT_OPTIONS__ --hold 2
 echo CI_PREPARE_DONE
 '''
-        script = script.replace('__LAYOUT_OPTIONS__', LAYOUTS[self.layout])
+        script = (script.replace('__LAYOUT_OPTIONS__', LAYOUTS[self.layout])
+                  .replace('__DISK__', self.target_disk)
+                  .replace('__PORT__', str(self.install_port))
+                  .replace('__PREPARE_GUARD__', self.prepare_guard))
         self.ssh('cat >/root/ci-prepare.sh', script.encode())
         self.ssh('nohup bash /root/ci-prepare.sh >/root/ci-prepare.log 2>&1 </dev/null &')
         self.wait('cat /root/ci-prepare.log', 'CI_PREPARE_DONE', 900)
         self.note('Native entry point prepared; booting Alpine installer')
         self.ssh('nohup sh -c "sleep 2; reboot" >/dev/null 2>&1 </dev/null &')
+        self.use_installer_port()
         time.sleep(15)
         output = self.wait(
             'test -f /etc/alpine-release && { tail -30 /reinstall.log; ' +
@@ -195,8 +211,8 @@ echo CI_PREPARE_DONE
         (self.work / 'installer.log').write_text(log, encoding='utf-8')
         # Validate filesystem and UUID layout before allowing installed OS to boot.
         self.ssh(f'''set -e
-test "$(blockdev --getsize64 /dev/vda2)" = 2147483648
-test "$(blockdev --getsize64 /dev/vda3)" = {self.expected_root}
+test "$(blockdev --getsize64 {self.target_disk}2)" = 2147483648
+test "$(blockdev --getsize64 {self.target_disk}3)" = {self.expected_root}
 cat /os/etc/fstab
 chroot /os grub-script-check /boot/grub/grub.cfg
 echo ci-persistence-marker >/os{self.marker}
@@ -222,9 +238,9 @@ sync
         mode_check = 'test -d /sys/firmware/efi' if self.firmware == 'uefi' else 'test ! -d /sys/firmware/efi'
         script = f'''set -e
 {mode_check}
-test "$(findmnt -n -o SOURCE /)" = /dev/vda3
-test "$(findmnt -n -o SOURCE /boot)" = /dev/vda2
-test "$(blockdev --getsize64 /dev/vda3)" = {self.expected_root}
+test "$(findmnt -n -o SOURCE /)" = {self.target_disk}3
+test "$(findmnt -n -o SOURCE /boot)" = {self.target_disk}2
+test "$(blockdev --getsize64 {self.target_disk}3)" = {self.expected_root}
 grep -qx ci-persistence-marker {self.marker}
 test "$(findmnt -n -o FSTYPE /)" = ext4
 systemctl is-active ssh
@@ -235,23 +251,23 @@ curl -4 -fsI --max-time 30 https://archive.ubuntu.com/ubuntu/ >/dev/null
 echo CI_BOOT_VERIFIED
 '''
         if self.firmware == 'uefi':
-            script += '''test "$(findmnt -n -o SOURCE /boot/efi)" = /dev/vda1
-test "$(blockdev --getsize64 /dev/vda1)" = 536870912
-boot_uuid=$(lsblk -dnro UUID /dev/vda2)
+            script += f'''test "$(findmnt -n -o SOURCE /boot/efi)" = {self.target_disk}1
+test "$(blockdev --getsize64 {self.target_disk}1)" = 536870912
+boot_uuid=$(lsblk -dnro UUID {self.target_disk}2)
 grep -q -- "--set=root $boot_uuid" /boot/efi/EFI/ubuntu/grub.cfg
 efibootmgr
 '''
         for num, (point, size) in enumerate(self.data_partitions, start=4):
-            script += f'''test "$(findmnt -n -o SOURCE {point})" = /dev/vda{num}
+            script += f'''test "$(findmnt -n -o SOURCE {point})" = {self.target_disk}{num}
 test "$(findmnt -n -o FSTYPE {point})" = ext4
-test "$(blockdev --getsize64 /dev/vda{num})" = {size}
-uuid=$(blkid -s UUID -o value /dev/vda{num})
+test "$(blockdev --getsize64 {self.target_disk}{num})" = {size}
+uuid=$(blkid -s UUID -o value {self.target_disk}{num})
 grep -Fxq "UUID=$uuid {point} ext4 defaults 0 2" /etc/fstab
 grep -qx ci-data-marker {point}/.ci-data-marker
 test "$(stat -c '%u:%g:%a' {point}/.ci-data-marker)" = 1001:1002:640
 test "$(stat -c '%u:%g:%a' {point}/.ci-directory)" = 1001:1002:750
 '''
-        script += f'test ! -b /dev/vda{4 + len(self.data_partitions)}\n'
+        script += f'test ! -b {self.target_disk}{4 + len(self.data_partitions)}\n'
         if not self.data_partitions:
             script += "if grep -q ' /data ' /etc/fstab; then exit 1; fi\n"
         # Verify filesystem growth too, not just the partition table. The ext4
@@ -275,11 +291,14 @@ test "$fs_bytes" -gt {self.expected_root - 1073741824}
         time.sleep(15)
         self.verify('boot after kernel maintenance')
         self.ssh('nohup sh -c "sleep 2; poweroff" >/dev/null 2>&1 </dev/null &')
+        self.cold_start()
+        self.verify('cold boot')
+
+    def cold_start(self):
         self.process.wait(timeout=180)
         self.qemu_log.close()
         # A new process, same disk and persistent NVRAM, without bootstrap seed.
         self.start(seed=False)
-        self.verify('cold boot')
 
     def close(self):
         if self.process and self.process.poll() is None:
