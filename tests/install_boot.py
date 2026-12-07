@@ -40,6 +40,7 @@ class VM:
     install_port = 22
     prepare_guard = ''
     entry_options = ''
+    network_probe = 'curl -4 -fsSI --retry 2 --max-time 30 https://archive.ubuntu.com/ubuntu/ >/dev/null'
 
     def is_running(self):
         return self.process.poll() is None
@@ -249,7 +250,7 @@ systemctl is-active ssh
 lsblk -b -o NAME,SIZE,FSTYPE,MOUNTPOINTS
 cat /etc/fstab
 uname -r
-curl -4 -fsI --max-time 30 https://archive.ubuntu.com/ubuntu/ >/dev/null
+{self.network_probe}
 echo CI_BOOT_VERIFIED
 '''
         if self.firmware == 'uefi':

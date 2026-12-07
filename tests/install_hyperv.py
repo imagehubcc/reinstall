@@ -76,6 +76,10 @@ class HyperV(VM):
         super().__init__(firmware, source, work, layout)
         self.force_cn = force_cn
         self.entry_options = "--force-cn" if force_cn else ""
+        if force_cn:
+            self.network_probe = (
+                'curl -4 -fsSL --retry 2 --max-time 30 '
+                'http://mirror.nju.edu.cn/ubuntu/dists/noble-security/InRelease >/dev/null')
         self.base_disk = base_disk
         self.revision = revision
         self.name = f'reinstall-{work.parent.name}-{firmware}'
