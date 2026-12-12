@@ -54,6 +54,8 @@ sudo bash reinstall.sh ubuntu 24.04 \
 - Ubuntu 下可用 `--username alice` 指定普通用户：创建该账号及 `/home/alice`，密码用于该账号登录，并授予免密 sudo 权限，可用 `sudo -i` 切换到 root；不会同时设置 root 密码或主动开启 root 的 SSH 密码登录。
 
 示例中的 `--ssh-port 2222` 将新系统的 SSH 端口设为 2222，请替换为实际需要的端口，并放行防火墙或安全组。省略该参数时默认使用 22。安装后通过 `ssh -p 2222 root@SERVER_IP` 连接。
+
+还可用 `--hostname web01` 设置主机名，`--dns 1.1.1.1,9.9.9.9` 设置安装环境和新系统的 DNS。指定 `--mirror mirror.nju.edu.cn` 后，无论服务器所在地都会使用指定镜像站。云镜像安装不支持中科大镜像。
 多磁盘机器应先用 `lsblk` 确认目标，再通过 `--target-disk` 指定。
 
 准备完成后执行 `sudo reboot`，开始重装。`--hold 2` 会在安装结束后暂停，新系统挂载于 `/os`：

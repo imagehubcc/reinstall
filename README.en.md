@@ -24,6 +24,8 @@ sudo bash reinstall.sh ubuntu 24.04 \
 
 `--ssh-port 2222` sets the new system’s SSH port to 2222. Replace it with your preferred port and allow access in your firewall or security group. Omit this option to use port 22. After installation, connect with `ssh -p 2222 root@SERVER_IP`.
 
+Use `--hostname web01` to set the hostname and `--dns 1.1.1.1,9.9.9.9` to configure DNS during and after installation. Use `--mirror mirror.nju.edu.cn` to select a mirror regardless of location. Cloud-image installs do not support the USTC mirror.
+
 Reboot after preparation to start installation. With `--hold 2`, the installer pauses after completion with the new system mounted at `/os`; inspect it and reboot into Ubuntu. Omit this option for an automatic final reboot.
 
 BIOS/UEFI is detected automatically. UEFI defaults to a 512MiB EFI partition; BIOS uses a 1MiB BIOS-GRUB partition. `--efi-size` is an optional UEFI-only override and is rejected on BIOS before disk partitioning.
