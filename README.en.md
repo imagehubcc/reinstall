@@ -26,7 +26,9 @@ sudo bash reinstall.sh ubuntu 24.04 \
 
 Use `--hostname web01` to set the hostname and `--dns 1.1.1.1,9.9.9.9` to configure DNS during and after installation. Use `--mirror mirror.nju.edu.cn` to select a mirror regardless of location. Cloud-image installs do not support the USTC mirror.
 
-Reboot after preparation to start installation. With `--hold 2`, the installer pauses after completion with the new system mounted at `/os`; inspect it and reboot into Ubuntu. Omit this option for an automatic final reboot.
+Normally, reboot after preparation to start installation. On Linux, you can select `--kexec`. LiveOS selects it automatically. In kexec mode, run `sudo kexec -e` when prompted. Check the target disk carefully in LiveOS.
+
+With `--hold 2`, the installer pauses after completion with the new system mounted at `/os`; inspect it and reboot into Ubuntu. Omit this option for an automatic final reboot.
 
 BIOS/UEFI is detected automatically. UEFI defaults to a 512MiB EFI partition; BIOS uses a 1MiB BIOS-GRUB partition. `--efi-size` is an optional UEFI-only override and is rejected on BIOS before disk partitioning.
 

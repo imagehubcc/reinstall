@@ -58,7 +58,9 @@ sudo bash reinstall.sh ubuntu 24.04 \
 还可用 `--hostname web01` 设置主机名，`--dns 1.1.1.1,9.9.9.9` 设置安装环境和新系统的 DNS。指定 `--mirror mirror.nju.edu.cn` 后，无论服务器所在地都会使用指定镜像站。云镜像安装不支持中科大镜像。
 多磁盘机器应先用 `lsblk` 确认目标，再通过 `--target-disk` 指定。
 
-准备完成后执行 `sudo reboot`，开始重装。`--hold 2` 会在安装结束后暂停，新系统挂载于 `/os`：
+普通安装准备完成后，执行 `sudo reboot` 开始重装。Linux 下可选 `--kexec`，LiveOS 环境会自动使用 kexec。使用该方式时，按脚本提示执行 `sudo kexec -e` 进入安装环境。LiveOS 下请仔细核对目标磁盘。
+
+`--hold 2` 会在安装结束后暂停，新系统挂载于 `/os`：
 
 ```sh
 lsblk -b -o NAME,SIZE,FSTYPE,MOUNTPOINTS

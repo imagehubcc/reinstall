@@ -195,12 +195,12 @@ show_dd_tips() {
 show_fnos_tips() {
     warn false '********** 提醒 Info **********'
     warn false '用户名/密码/公钥仅用于安装时登录 SSH 查看日志/救砖，不会应用到新系统。'
-    warn false '安装完成后，你需要尽快到 http://IP:5666 配置账号密码。'
-    warn false '安装完成后，SSH 服务不会开启，你需要到 http://IP:5666 自行开启。'
+    warn false '安装完成后，任何人都可以访问网页面板 http://IP:5666，因此你需要尽快访问它初始化账号密码。'
+    warn false '安装完成后，SSH 服务不会自动开启，你可到网页面板自行开启。'
     warn false
     warn false 'The Username/Password/Public Key is only for SSH login to view logs or rescue the system during installation, it will not be applied to the new system.'
-    warn false 'After installation, you need to config the username and password on http://IP:5666 as soon as possible.'
-    warn false 'After installation, SSH Service is disabled. You need to enable it from http://IP:5666.'
+    warn false 'After installation, anyone can access the web panel at http://IP:5666, so you need to visit it to initialize the username and password as soon as possible.'
+    warn false 'After installation, SSH Service will not be automatically enabled. You can enable it from the web panel.'
     warn false '**********************************'
 }
 
@@ -249,7 +249,8 @@ is_in_china() {
 
     if [ -z "$_loc" ]; then
         # www.cloudflare.com/dash.cloudflare.com 国内访问的是美国服务器，而且部分地区被墙
-        # 以下这些都是用 cf cdn 且开通了国内 cdn 节点
+        # 这些都是用 cf cdn 且都有 ipv6 且开通了国内 cdn 节点
+        # initrd-network.sh 里面也有一份，注意一起修改
         # www.visa.com.cn
         # www.garmin.com.cn
         # www.prologis.cn
@@ -1405,11 +1406,11 @@ get_windows_iso_link() {
 
         curl -L "$page_url" | tr -d '\n' | # 合成一行
             if [[ "$page_url" =~ massgrave.dev ]]; then
-                sed -e 's,<a ,\n<a ,g' -e 's,</a>,</a>\n,g' |         # 使每个 <a></a> 占一行
+                sed -e 's,<a ,\n<a ,g' -e 's,</a>,</a>\n,g' | # 使每个 <a></a> 占一行
                     grep -Ei '\.(iso|img)</a>$' |                     # 找出是 iso 或 img 的行
                     sed -E 's,<a href="?([^" ]+)"?.+>(.+)</a>,\2 \1,' # 提取文件名和链接
             else
-                sed -e 's,<td><strong>,\n<td><strong>,g' -e 's,</a>,</a>\n,g' |   # 使每个镜像占一行
+                sed -e 's,<td><strong>,\n<td><strong>,g' -e 's,</a>,</a>\n,g' | # 使每个镜像占一行
                     grep -Ei '\.(iso|img)</strong>' |                             # 找出是 iso 或 img 的行
                     sed -E 's,<td><strong>([^<]+).+<a href="?([^" ]+)"?.+,\1 \2,' # 提取文件名和链接
             fi |
@@ -1666,7 +1667,7 @@ setos() {
                 mirror=$boot_mirror
             fi
         else
-            boot_mirror=http://dl-cdn.alpinelinux.org/alpine/v$releasever
+            boot_mirror=http://cdn.alpinelinux.org/v$releasever
             mirror=$boot_mirror
         fi
         set_osvar vmlinuz "$boot_mirror/releases/$basearch/netboot/vmlinuz-$flavour"
@@ -2081,7 +2082,7 @@ Continue?
                     info "get direct link"
                     local iso_name=${iso##*\?}
                     local direct_link
-                    if direct_link=$(curl -L "https://ntriver.org/api/drive/generate-link?filename=$iso_name" |
+                    if direct_link=$(curl -L -X PUT "https://ntriver.org/api/drive/generate-link?filename=$iso_name" |
                         grep -oE '"url":"[^"]+"' | cut -d: -f2- | tr -d '"' | grep .); then
                         echo "Direct link: $direct_link" >&2
                         iso="$direct_link"
@@ -2151,7 +2152,8 @@ The current machine is $basearch, but it seems the ISO is for $iso_arch. Continu
         # raw 包含 vhd
         test_url $img 'raw raw.gzip raw.xz raw.zstd raw.tar.gzip raw.tar.xz raw.tar.zstd qemu' img_type
 
-        if is_efi; then
+        # 检测 raw 镜像是否有 efi 分区签名
+        if is_efi && [ "$img_type" = raw ]; then
             install_pkg hexdump
 
             # openwrt 镜像 efi part type 不是 esp
@@ -2314,6 +2316,8 @@ Continue with DD?
                 almalinux) img=$ci_mirror/AlmaLinux-$releasever-GenericCloud-latest.$elarch.qcow2 ;;
                 rocky) img=$ci_mirror/Rocky-$releasever-GenericCloud-Base.latest.$elarch.qcow2 ;;
                 fedora)
+                    # https://d2lzkl7pfhq30w.cloudfront.net/pub/fedora/imagelist-fedora
+
                     # 不加 / 会跳转到 https://dl.fedoraproject.org，纯 ipv6 无法访问
                     # curl -L -6 https://d2lzkl7pfhq30w.cloudfront.net/pub/fedora/linux/releases/42/Cloud/x86_64/images
                     # curl -L -6 https://d2lzkl7pfhq30w.cloudfront.net/pub/fedora/linux/releases/42/Cloud/x86_64/images/
@@ -2456,6 +2460,12 @@ Continue with DD?
     }
 
     setos_openeuler() {
+        is_lts() {
+            IFS=. read -r major minor <<<"$releasever"
+            ((major % $([ "$major" -le 24 ] && echo 2 || echo 4) == 0)) &&
+                [ "$minor" = 03 ]
+        }
+
         if is_in_china; then
             mirror=https://repo.openeuler.openatom.cn
         else
@@ -2464,8 +2474,12 @@ Continue with DD?
         if is_use_cloud_image; then
             # ci
             if [ -z "$img" ]; then
-                name=$(curl -L "$mirror/" | grep -oE "openEuler-$releasever(-LTS)?(-SP[0-9])?" |
-                    sort -uV | tail -1 | grep .)
+                if is_lts; then
+                    name=$(curl -L "$mirror/" | grep -oE "openEuler-$releasever-LTS(-SP[0-9])?" |
+                        sort -uV | tail -1 | grep .)
+                else
+                    name="openEuler-$releasever"
+                fi
                 img=$mirror/$name/virtual_machine_img/$basearch/$name-$basearch.qcow2.xz
             fi
             set_osvar img "$img"
@@ -2634,9 +2648,10 @@ install_pkg() {
         unset USE
         case $cmd in
         ar)
-            case "$pkg_mgr" in
-            *) pkg="binutils" ;;
-            esac
+            pkg="binutils"
+            ;;
+        kexec)
+            pkg="kexec-tools"
             ;;
         xz)
             case "$pkg_mgr" in
@@ -3168,6 +3183,47 @@ save_password() {
     fi
 }
 
+get_all_disks() {
+    # shellcheck disable=SC2010
+    ls /sys/block/ | grep -Ev '^(loop|sr|nbd)'
+}
+
+is_use_kexec() {
+    if is_in_windows; then
+        return 1
+    fi
+
+    [ "$use_kexec" = 1 ] || is_in_liveos
+}
+
+is_in_liveos() {
+    if [ -z "$_is_in_liveos" ]; then
+        _is_in_liveos=false
+        read -r c1 _ c3 _ c5 _ <<<"$(mount | grep ' on / type ')"
+        if [ "$c3" = / ] && [ "$c1" = "$c5" ]; then
+            _is_in_liveos=true
+        fi
+    fi
+
+    $_is_in_liveos
+}
+
+select_xda_from_list() {
+    info "Select disk"
+    {
+        echo 'Available disks:'
+        echo '-----'
+        printf '%s\n' "$@"
+        echo '-----'
+    } >&2
+    read -r -p "Select a disk to install: " xda
+    # 去除 /dev/ 前缀
+    xda=${xda##*/dev/}
+    if ! { printf '%s\n' "$@" | grep -Fqx "$xda" && [ -b "/dev/$xda" ]; }; then
+        error_and_exit "Invalid Disk."
+    fi
+}
+
 # 记录主硬盘
 find_main_disk() {
     if [ -n "$main_disk" ]; then
@@ -3199,16 +3255,28 @@ find_main_disk() {
 
             install_pkg lsblk
             # lvm 显示的是 /dev/mapper/xxx-yyy，再用第二条命令得到sda
-            mapper=$(mount | awk '$3=="/" {print $1}' | grep .)
-            xdas=$(lsblk -rn --inverse $mapper | grep -w disk | awk '{print $1}' | sort -u | grep .)
 
-            # 注意 wc -l 的坑
-            # wc -l <<<"" 输出 1
-
-            # 检测主硬盘是否横跨多个磁盘
-            if [ "$(wc -l <<<"$xdas")" -eq 1 ]; then
-                xda=$xdas
+            if is_in_liveos; then
+                # 即使只有一个硬盘，也要让用户确认
+                # 因为 LiveOS 下可能缺少驱动导致主硬盘不在此列表中
+                xdas=$(get_all_disks)
+                select_xda_from_list $xdas
             else
+                mapper=$(mount | awk '$3=="/" {print $1}' | grep .)
+                xdas=$(lsblk -rn --inverse "$mapper" | grep -w disk | awk '{print $1}' | sort -u)
+
+                # 注意
+                # wc -l <<<"" 输出 1
+                # printf 1 | wc -l 输出 0
+                # grep -c . 匹配到 0 行时命令返回值为 1
+
+                # 检测主硬盘是否横跨多个磁盘
+                case "$(grep -c . <<<"$xdas" || true)" in
+                0) error_and_exit "Main disk not found." ;;
+                1) xda=$xdas ;;
+                *) select_xda_from_list $xdas ;;
+                esac
+
                 # vultr 官网新建数据盘时有写，部分地区的实例，不能从数据盘启动
                 # 实测 nvram 可写入数据盘的条目但不生效，手动安装 debian 到此硬盘，nvram 也不生效
                 # 从 bios 手动选择数据盘的 efi 文件才能启动
@@ -3224,14 +3292,6 @@ find_main_disk() {
                 # 因为 hd1 还没“醒”，GRUB 自然无法拼凑出完整的 md1 阵列，导致无法识别文件系统。
 
                 # 使用 nativedisk 可以强制 grub 识别所有硬盘?
-                info false "Multiple disks found for root partition:"
-                echo '-----'
-                printf "%s\n" "$xdas"
-                echo '-----'
-                read -r -p "Select a disk to install: " xda
-                if ! grep -Fqx "$xda" <<<"$xdas"; then
-                    error_and_exit "Invalid Input."
-                fi
             fi
         fi
 
@@ -3680,7 +3740,7 @@ download_and_extract_apk() {
     local extract_dir=$3
 
     install_pkg tar xz
-    is_in_china && mirror=http://$cn_mirror/alpine || mirror=https://dl-cdn.alpinelinux.org/alpine
+    is_in_china && mirror=http://$cn_mirror/alpine || mirror=https://cdn.alpinelinux.org
     # 自定义镜像可能没有 alpine 源（如北大），回退南京
     if [ -n "$mirror_custom" ] && [ "$mirror" = "http://$cn_mirror/alpine" ] &&
         ! is_url_alive "$mirror/v$alpine_ver/main/$basearch/APKINDEX.tar.gz"; then
@@ -3978,7 +4038,9 @@ get_entry_name() {
 # shellcheck disable=SC2154
 build_nextos_cmdline() {
     if [ $nextos_distro = alpine ]; then
-        nextos_cmdline="alpine_repo=$nextos_repo modloop=$nextos_modloop"
+        nextos_cmdline="alpine_repo=$nextos_repo"
+        nextos_cmdline+=" modloop=$nextos_modloop"
+        # nextos_cmdline+=" kexec_load_disabled=0"
     elif [ $nextos_distro = talos ]; then
         # https://docs.siderolabs.com/talos/v1.14/platform-specific-installations/bare-metal-platforms/pxe
         nextos_cmdline=$(build_ip_cmdline)
@@ -4664,8 +4726,8 @@ build_ip_cmdline() {
     # 只覆盖用户提供的地址族，避免 IPv4-only 时把 IPv6 默认值清空
     if [ -n "$dns" ]; then
         local dns_v4 dns_v6
-        dns_v4=$(for s in $dns; do case "$s" in *:*) ;; *) echo "$s";; esac; done)
-        dns_v6=$(for s in $dns; do case "$s" in *:*) echo "$s";; esac; done)
+        dns_v4=$(for s in $dns; do case "$s" in *:*) ;; *) echo "$s" ;; esac; done)
+        dns_v6=$(for s in $dns; do case "$s" in *:*) echo "$s" ;; esac; done)
         if [ -n "$dns_v4" ]; then
             ipv4_dns1=$(echo "$dns_v4" | sed -n 1p)
             ipv4_dns2=$(echo "$dns_v4" | sed -n 2p)
@@ -5245,7 +5307,7 @@ remove_exist_reinstall() {
 
     # efi 和 windows 环境下，使用外部 grub
     # 可以完全删除 grub.cfg
-    if is_efi || is_in_windows; then
+    if ! is_in_liveos && { is_efi || is_in_windows; }; then
         rm -f "$target_cfg"
     fi
 
@@ -5265,7 +5327,15 @@ remove_exist_reinstall() {
             fi
         fi
     else
-        if is_efi; then
+        if [ "$(cat /sys/kernel/kexec_loaded 2>/dev/null)" = 1 ]; then
+            info "unload kexec"
+            install_pkg kexec
+            kexec -u
+        fi
+
+        if is_in_liveos; then
+            :
+        elif is_efi; then
             # efi
 
             # 题外话
@@ -5325,6 +5395,7 @@ get_long_opts_generic() {
     cat <<EOF
 help
 debug
+kexec
 force-cn
 commit:
 EOF
@@ -5348,9 +5419,10 @@ target-disk:
 EOF
 
     cat <<EOF |
-ci                 debian ubuntu centos almalinux rocky fedora redhat oracle anolis opencloudos openeuler opensuse
-img:               debian ubuntu centos almalinux rocky fedora redhat oracle anolis opencloudos openeuler opensuse
-installer          debian ubuntu centos almalinux rocky fedora kali
+installer          debian ubuntu centos almalinux rocky fedora kali arch gentoo aosc nixos fnos fygoos alpine
+ci                 debian ubuntu centos almalinux rocky fedora redhat oracle anolis opencloudos openeuler opensuse arch gentoo
+img:               debian ubuntu centos almalinux rocky fedora redhat oracle anolis opencloudos openeuler opensuse arch gentoo aosc
+iso:               ubuntu fnos fygoos
 no-cloud-kernel    debian ubuntu kali alpine opensuse
 minimal            ubuntu
 root-size:         ubuntu
@@ -5425,7 +5497,7 @@ get_long_opts() {
         dd)
             get_long_opts_dd
             ;;
-        netboot.xyz | talos)
+        netboot.xyz | talos | reset)
             ;;
         '')
             # 如果未指定发行版，则获取所有
@@ -5456,7 +5528,8 @@ get_long_opts() {
 # windows 环境下的额外初始化
 if is_in_windows; then
     # win系统盘
-    c=$(echo $SYSTEMDRIVE | cut -c1)
+    C=$(cut -d: -f1 <<<"$SYSTEMDRIVE")
+    c=$(cut -d: -f1 <<<"$SYSTEMDRIVE" | to_lower)
 
     # 64位系统 + 32位cmd/cygwin，需要添加 PATH，否则找不到64位系统程序，例如bcdedit
     sysnative=$(cygpath -u $WINDIR\\Sysnative)
@@ -5490,11 +5563,6 @@ else
     if [ "$EUID" -ne 0 ]; then
         error_and_exit "Please run as root."
     fi
-fi
-
-# 不支持 Live OS 下运行
-if mount | grep -q 'tmpfs on / type tmpfs'; then
-    error_and_exit "Can't run this script in Live OS."
 fi
 
 # 不支持容器虚拟化
@@ -5579,6 +5647,13 @@ while true; do
         commit=$2
         shift 2
         ;;
+    --kexec)
+        if is_in_windows; then
+            error_and_exit "Not supported $1 in Windows."
+        fi
+        use_kexec=1
+        shift
+        ;;
     --)
         shift
         verify_os_name "$@"
@@ -5591,6 +5666,17 @@ while true; do
     esac
 done
 
+# 第二遍扫描
+# 限定为 distro 参数
+if ! OPTS2_STR=$(
+    # reinstall.sh: unrecognized option: --ssh-key     # busybox getopt
+    # reinstall.sh: unrecognized option '--ssh-key'    # gnu getopt
+    getopt -n $0 -o "h,x" --long "$(get_long_opts "$distro")" -- "${OPTS2_ARR[@]}" \
+        2> >(sed "s/unrecognized option/invalid option for $distro/" >&2)
+); then
+    exit 1
+fi
+
 # 初始化重要变量
 # wmic 随时会用到
 # wmic 需要下载 wmic.ps1，需要从 confhome 得到，要先将 confhome 改成国内
@@ -5599,7 +5685,10 @@ done
 mkdir_clear "$tmp"
 init_basearch
 init_confhome
-init_bootloader_facts
+
+if ! is_use_kexec; then
+    init_bootloader_facts
+fi
 
 if [ "$distro" = reset ]; then
     reset_and_exit
@@ -5607,15 +5696,6 @@ fi
 
 # 安装必备组件
 install_pkg curl grep
-
-# 第二遍扫描
-# 根据 distro 处理参数
-if ! OPTS2_STR=$(
-    getopt -n $0 -o "h,x" --long "$(get_long_opts "$distro")" -- "${OPTS2_ARR[@]}" \
-        2> >(sed "s/unrecognized option:/invalid option for $distro:/" >&2)
-); then
-    exit 1
-fi
 
 eval set -- "$OPTS2_STR"
 # shellcheck disable=SC2034
@@ -6060,7 +6140,7 @@ else
 fi
 
 # 有的机器开启了 kexec，例如腾讯云轻量 debian，要禁用
-if [ -f /etc/default/kexec ]; then
+if [ -f /etc/default/kexec ] && ! is_use_kexec; then
     sed -i 's/LOAD_KEXEC=true/LOAD_KEXEC=false/' /etc/default/kexec
 fi
 
@@ -6122,7 +6202,7 @@ if is_need_boot_vmlinuz; then
         # linux efi 使用外部 grub，因为
         # 1. 原系统 grub 可能没有去除 aarch64 内核 magic number 校验
         # 2. 原系统可能不是用 grub
-        if is_efi; then
+        if is_efi && ! is_use_kexec; then
             install_grub_linux_efi
         fi
     fi
@@ -6162,13 +6242,15 @@ if is_need_boot_vmlinuz; then
     firmware=${dir}reinstall-firmware
 
     # 设置 linux initrd 命令
-    if is_use_local_extlinux; then
+    linux_cmd=
+    initrd_cmd=
+    if is_use_kexec; then
+        : # 用不着
+    elif is_use_local_extlinux; then
         linux_cmd=LINUX
         initrd_cmd=INITRD
     elif is_use_local_limine; then
-        # 用不着
-        linux_cmd=
-        initrd_cmd=
+        : # 用不着
     else
         if is_netboot_xyz; then
             linux_cmd=linux16
@@ -6192,7 +6274,28 @@ if is_need_boot_vmlinuz; then
         fi
     fi
 
-    if is_use_local_extlinux; then
+    if is_use_kexec; then
+        if [ "$(cat /proc/sys/kernel/kexec_load_disabled 2>/dev/null)" = 1 ]; then
+            error_and_exit "kexec is disabled. See /proc/sys/kernel/kexec_load_disabled"
+        fi
+
+        install_pkg kexec
+
+        set -- -l "$vmlinuz"
+        for initrd in $initrds; do
+            set -- "$@" --initrd "$initrd"
+        done
+        if [ -n "$cmdline" ]; then
+            set -- "$@" --command-line "$cmdline"
+        fi
+
+        info "Executing kexec"
+        (
+            set -x
+            kexec "$@"
+        )
+
+    elif is_use_local_extlinux; then
         info extlinux
         echo "$target_cfg"
         extlinux_dir="$(dirname "$target_cfg")"
@@ -6406,50 +6509,58 @@ if is_in_windows; then
     echo 'shutdown /r /t 0'
 fi
 
+if is_use_kexec; then
+    method_cn='运行 "kexec -e" '
+    method_en='Run "kexec -e" '
+else
+    method_cn='重启'
+    method_en='Reboot '
+fi
+
 echo
 if [ "$distro" = netboot.xyz ]; then
     warn false '********** 警告 Warning **********'
-    warn false '重启后会进入 netboot.xyz。'
+    warn false "${method_cn}后会进入 netboot.xyz。"
     warn false "如果要取消进入，请在重启前运行 \"$reinstall_____ reset\"。"
     warn false
-    warn false 'Reboot will start netboot.xyz.'
+    warn false "${method_en}will start netboot.xyz."
     warn false "If you want to cancel entering, run \"$reinstall_____ reset\" before reboot."
     warn false '**********************************'
 
 elif [ "$distro" = talos ]; then
     warn false '********** 警告 Warning **********'
-    warn false '重启后会进入 Talos 维护模式，任何人都可连接，因此你需要尽快使用 "talosctl" 等工具连接并初始化系统'
+    warn false "${method_cn}后会进入 Talos 维护模式，任何人都可连接，因此你需要尽快使用 \"talosctl\" 等工具连接并初始化系统"
     warn false "如果要取消进入，请在重启前运行 \"$reinstall_____ reset\"。"
     warn false
-    warn false 'Reboot will start Talos Maintenance Mode. Anyone can connect. So you need to connect and initialize the system using tools like "talosctl" as soon as possible.'
+    warn false "${method_en}will start Talos Maintenance Mode. Anyone can connect. So you need to connect and initialize the system using tools like \"talosctl\" as soon as possible."
     warn false "If you want to cancel entering, run \"$reinstall_____ reset\" before reboot."
     warn false '**********************************'
 
 elif [ "$distro" = alpine ] && [ "$hold" = 1 ]; then
     warn false '********** 警告 Warning **********'
-    warn false '重启后会进入 Alpine Live OS。'
+    warn false "${method_cn}后会进入 Alpine Live OS。"
     warn false "如果要取消进入，请在重启前运行 \"$reinstall_____ reset\"。"
     warn false
-    warn false 'Reboot will start Alpine Live OS.'
+    warn false "${method_en}will start Alpine Live OS."
     warn false "If you want to cancel entering, run \"$reinstall_____ reset\" before reboot."
     warn false '**********************************'
 
 elif [ "$hold" = 1 ]; then
     warn false '********** 警告 Warning **********'
-    warn false '重启后会进入安装环境，不会自动重装。'
+    warn false "${method_cn}后会进入安装环境，不会自动重装。"
     warn false "如果要取消进入，请在重启前运行 \"$reinstall_____ reset\"。"
     warn false
-    warn false 'Reboot will start the installation environment, will not automatically reinstall.'
+    warn false "${method_en}will start the installation environment, will not automatically reinstall."
     warn false "If you want to cancel entering, run \"$reinstall_____ reset\" before reboot."
     warn false '**********************************'
 
 else
     warn false '********** 警告 Warning **********'
-    warn false '重启后会自动开始重装。'
+    warn false "${method_cn}后会自动开始重装。"
     warn false '这将清除主硬盘的所有数据，包括所有分区！！！'
     warn false "如果要取消重装，请在重启前运行 \"$reinstall_____ reset\"。"
     warn false
-    warn false 'Reboot will start the automatic reinstallation.'
+    warn false "${method_en}will start the automatic reinstallation."
     warn false 'THIS WILL ERASE ALL DATA ON THE MAIN DISK, INCLUDING ALL PARTITIONS!!!'
     warn false "If you want to cancel the reinstallation, run \"$reinstall_____ reset\" before reboot."
     warn false '**********************************'

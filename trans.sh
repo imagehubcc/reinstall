@@ -1665,7 +1665,7 @@ install_alpine() {
     if $hack_lowram; then
         # 预先加载需要的模块
         if rc-service -q modloop status; then
-            modules="ext4 vfat nls_utf8 nls_cp437"
+            modules="ext4 vfat nls_ascii nls_utf8 nls_cp437"
             for mod in $modules; do
                 modprobe $mod
             done
@@ -2256,7 +2256,10 @@ EOF
     show_nixos_config
 
     # 安装系统
-    nixos-install --root /os --no-root-passwd -j $threads
+    # 第一次运行 nixos-install 可能会报 Bus error 错误
+    # 第二次运行就正常了
+    set -- nixos-install --root /os --no-root-passwd -j "$threads"
+    "$@" || "$@"
 
     # 设置密码
     if ! is_need_set_ssh_keys; then
@@ -2412,7 +2415,10 @@ apply_user_dns_for_dhcp_client() {
             # 镜像自带静态 DNS 时，以用户指定的值为准
             sed -i "s/^static domain_name_servers=.*/static domain_name_servers=$user_dns/" "$os_dir/etc/dhcpcd.conf"
         else
-            { echo "static domain_name_servers=$user_dns"; cat "$os_dir/etc/dhcpcd.conf"; } >"$os_dir/etc/dhcpcd.conf.new" &&
+            {
+                echo "static domain_name_servers=$user_dns"
+                cat "$os_dir/etc/dhcpcd.conf"
+            } >"$os_dir/etc/dhcpcd.conf.new" &&
                 mv "$os_dir/etc/dhcpcd.conf.new" "$os_dir/etc/dhcpcd.conf"
         fi
     fi
@@ -2424,7 +2430,10 @@ apply_user_dns_for_dhcp_client() {
             # 镜像自带 supersede 时，以用户指定的值为准
             sed -i "s/^supersede domain-name-servers .*/supersede domain-name-servers $dns_comma;/" "$os_dir/etc/dhcp/dhclient.conf"
         else
-            { echo "supersede domain-name-servers $dns_comma;"; cat "$os_dir/etc/dhcp/dhclient.conf"; } >"$os_dir/etc/dhcp/dhclient.conf.new" &&
+            {
+                echo "supersede domain-name-servers $dns_comma;"
+                cat "$os_dir/etc/dhcp/dhclient.conf"
+            } >"$os_dir/etc/dhcp/dhclient.conf.new" &&
                 mv "$os_dir/etc/dhcp/dhclient.conf.new" "$os_dir/etc/dhcp/dhclient.conf"
         fi
     fi
@@ -2872,10 +2881,11 @@ EOF
         cat -n net.cfg
 
         # cloud-init 渲染 networkd 配置时，系统要有 systemd-network 用户，不然会报错
-        # 加 || true 防止第二次运行报错
-        useradd --system systemd-network || true
+        if ! grep -q '^systemd-network:' /etc/passwd; then
+            useradd --system systemd-network
+        fi
         cloud-init devel net-convert -p net.cfg -k yaml -d out -D alpine -O networkd
-        userdel -r systemd-network
+        userdel systemd-network
 
         # 注意名字是 10-cloud-init-eth*.network，fix-eth-name.sh 会此文件名查找配置文件
         cp out/etc/systemd/network/10-cloud-init-eth*.network $os_dir/etc/systemd/network/
@@ -3209,8 +3219,6 @@ create_part() {
         part_size="$((size_bytes / 1024 / 1024 + 200))MiB"
 
         apk add ntfs-3g-progs
-        # 虽然ntfs3不需要fuse，但wimmount需要，所以还是要保留
-        modprobe fuse ntfs3
         if is_efi; then
             # efi
             parted /dev/$xda -s -- \
@@ -4638,11 +4646,12 @@ modify_os_on_disk() {
                     is_windows() { true; }
                     # 重新挂载为读写、忽略大小写
                     umount /os
-                    if ! { mount -t ntfs3 -o nocase,rw /dev/$part /os &&
+                    if ! { mount_ntfs /dev/$part /os &&
                         mount | grep -w 'on /os type' | grep -wq rw; }; then
                         # 显示警告
                         warn "Can't normally mount windows partition /dev/$part as rw."
-                        dmesg | grep -F "ntfs3($part):" || true
+                        # 同时匹配 ntfs, ntfs-3g, ntfs3
+                        dmesg | grep -F ntfs | grep -F "$part" || true
                         # 有可能 fallback 挂载成 ro, 因此先取消挂载
                         if mount | grep -wq 'on /os type'; then
                             umount /os
@@ -4651,7 +4660,7 @@ modify_os_on_disk() {
                         apk add ntfs-3g-progs
                         ntfsfix /dev/$part
                         apk del ntfs-3g-progs
-                        mount -t ntfs3 -o nocase,rw,force /dev/$part /os
+                        mount_ntfs /dev/$part /os
                     fi
                     # 获取版本号，其他地方会用到
                     get_windows_version_from_windows_drive /os
@@ -5251,7 +5260,7 @@ get_cloud_image_part_size() {
     # 10
     # https://cloud.centos.org/centos/10-stream/x86_64/images/CentOS-Stream-GenericCloud-10-latest.x86_64.qcow2 900m
 
-    # https://dl-cdn.alpinelinux.org/alpine/v3.19/releases/cloud/nocloud_alpine-3.19.1-x86_64-uefi-cloudinit-r0.qcow2 200m
+    # https://cdn.alpinelinux.org/v3.19/releases/cloud/nocloud_alpine-3.19.1-x86_64-uefi-cloudinit-r0.qcow2 200m
     # https://kali.download/cloud-images/current/kali-linux-2024.1-cloud-genericcloud-amd64.tar.xz 200m
     # https://download.opensuse.org/tumbleweed/appliances/openSUSE-Tumbleweed-Minimal-VM.x86_64-Cloud.qcow2 300m
     # https://download.opensuse.org/distribution/leap/15.5/appliances/openSUSE-Leap-15.5-Minimal-VM.aarch64-Cloud.qcow2 300m
@@ -6322,7 +6331,8 @@ EOF
     if [ "${custom_partition:-0}" = 1 ]; then
         cp_finish_partitions
     else
-        parted /dev/$xda -s -- rm 3
+        installer_part_id=$(xda installer | grep -Eo '[0-9]+$')
+        parted /dev/$xda -s -- rm "$installer_part_id"
         update_part
         resize_after_install_cloud_image
     fi
@@ -6589,6 +6599,18 @@ resize_after_install_cloud_image() {
     fi
 }
 
+mount_ntfs() {
+    local dev=$1
+    local mnt=$2
+
+    mkdir -p "$mnt"
+
+    # -i 防止使用 ntfs-3g 附带的 mount.ntfs
+    # -o rw 防止 fallback 成只读
+    # ntfs3 驱动支持 -o force, ntfs 驱动不支持
+    mount -i -t ntfs -o rw,nocase "$dev" "$mnt"
+}
+
 mount_part_basic_layout() {
     local os_dir=$1
     local efi_dir=$2
@@ -6615,25 +6637,28 @@ mount_part_basic_layout() {
 mount_part_for_iso_installer() {
     info "Mount part for iso installer"
 
-    if [ "$distro" = windows ]; then
-        mount_args="-t ntfs3 -o nocase"
-    else
-        mount_args=
-    fi
-
     # 注意 busybox mount 不支持 -m 自动创建挂载点
 
     # 挂载主分区
     mkdir -p /os
-    mount $mount_args "/dev/$(xda os)" /os
+    if [ "$distro" = windows ]; then
+        mount_ntfs "/dev/$(xda os)" /os
+    else
+        mount "/dev/$(xda os)" /os
+    fi
 
     # 挂载其他分区
     if is_efi; then
         mkdir -p /os/boot/efi
         mount "/dev/$(xda efi)" /os/boot/efi
     fi
+
     mkdir -p /os/installer
-    mount $mount_args "/dev/$(xda installer)" /os/installer
+    if [ "$distro" = windows ]; then
+        mount_ntfs "/dev/$(xda installer)" /os/installer
+    else
+        mount "/dev/$(xda installer)" /os/installer
+    fi
 }
 
 get_dns_list_for_win() {
@@ -6935,13 +6960,13 @@ get_windows_arch_from_windows_drive() {
 }
 
 get_intel_download_url() {
-    local id=$1
+    local page=$1
     local file_regex=$2
 
     if is_in_china; then
-        local url=https://www.intel.cn/content/www/cn/zh/download/$id.html
+        local url=https://www.intel.cn/content/www/cn/zh/download/$page
     else
-        local url=https://www.intel.com/content/www/us/en/download/$id.html
+        local url=https://www.intel.com/content/www/us/en/download/$page
     fi
 
     # 将双引号替换成换行符，使每个链接占一行
@@ -6963,6 +6988,33 @@ apk_add_from_edge() {
 
 apk_del_edge() {
     apk del edge
+}
+
+is_zip_or_exe() {
+    local file=$1
+    local magic
+
+    [ -f "$file" ] || return 1
+
+    magic=$(head -c 2 "$file" | od -An -tx1 | tr -d ' \n' | tr 'A-F' 'a-f')
+    [ "$magic" = 504b ] || [ "$magic" = 4d5a ]
+}
+
+download_from_intel() {
+    local url=$1
+    local file=$2
+
+    # 注意 intel 禁止了 aria2 ua
+    # 2026-12 之前，下载页面使用了 aws waf，要用浏览器通过 js 获取 aws-waf-token cookie 才能下载
+
+    rm -f "$file"
+    if ! { download "$url" "$file" true true && is_zip_or_exe "$file"; }; then
+        rm -f "$file"
+        info "Fallback to browser download"
+        if ! { download_via_browser "$url" "$file" && is_zip_or_exe "$file"; }; then
+            error_and_exit "Downloaded file failed: $url"
+        fi
+    fi
 }
 
 download_from_fedorapeople() {
@@ -7023,6 +7075,7 @@ install_windows() {
     . <(wget -O- $confhome/windows-driver-utils.sh)
 
     apk add wimlib
+    modprobe fuse
 
     download $iso /os/windows.iso
     mount -o ro /os/windows.iso /iso
@@ -7532,45 +7585,64 @@ install_windows() {
                 # 25.0 比 24.5 只更新了 ProSet 软件，驱动相同
                 # 25.0 有部分文件是 sha256 签名
                 # 24.3 全部文件是 sha1 签名
+
+                # 24.3
                 # https://web.archive.org/web/20250405130938/https://www.intel.com/content/www/us/en/download/15590/29323/intel-network-adapter-driver-for-windows-7-final-release.html
+
+                # 25.0
+                # https://www.intel.com/content/www/us/en/download/15590/intel-network-adapter-driver-for-windows-7-final-release.html
                 echo https://downloadmirror.intel.com/18713/eng/prowin${arch_intel}legacy.exe
                 ;;
-            '8' | '8.1')
-                # 之前有 Intel® Network Adapter Driver for Windows 8* - Final Release ，版本 22.7.1
-                # 但已被删除，原因不明
+            '8' | '8.1' | '2012' | '2012 r2')
+                # 22.7.1
+                # Intel® Network Adapter Driver for Windows 8* - Final Release
                 # https://web.archive.org/web/20250501043104/https://www.intel.com/content/www/us/en/download/16765/intel-network-adapter-driver-for-windows-8-final-release.html
-                # 27.8 有 NDIS63 文件夹，意味着支持 Windows 8
-                # 27.8 相比 22.7.1，可能有些老设备不支持了，但我们不管了
-                echo https://downloadmirror.intel.com/764813/Wired_driver_27.8_${arch_intel}.zip
-                ;;
-            '2012' | '2012 r2')
-                echo https://downloadmirror.intel.com/772074/Wired_driver_28.0_${arch_intel}.zip
+
+                # 27.8
+                # Intel® Network Adapter Driver for Windows 8.1*
+                # https://web.archive.org/web/20261109160707/https://www.intel.com/content/www/us/en/download/17479/intel-network-adapter-driver-for-windows-8-1.html
+
+                # 28.0
+                # Intel® Network Adapter Driver for Windows Server 2012*
+                # https://www.intel.com/content/www/us/en/download/16789/intel-network-adapter-driver-for-windows-server-2012.html
+
+                # 28.0
+                # Intel® Network Adapter Driver for Windows Server 2012 R2*
+                # https://www.intel.com/content/www/us/en/download/17480/intel-network-adapter-driver-for-windows-server-2012-r2.html
+
+                # 27.8 和 28.0 的 NDIS64 文件夹，inf 硬件 id 相同，32 位也是
+                # 因此 28.0 可完全取代 27.8
+
+                # 这里使用 win10 的 28.0 链接，文件和 2012/R2 的相同，而且有 32 位版本
+                # https://www.intel.com/content/www/us/en/download/18293/772070/intel-network-adapter-driver-for-windows-10.html
+                echo https://downloadmirror.intel.com/772070/Wired_driver_28.0_${arch_intel}.zip
                 ;;
             # 2016 2019 2022 2025 win10 win11
             *) case "${arch_intel}" in
                 32)
-                    echo https://downloadmirror.intel.com/849483/Wired_driver_30.0.1_${arch_intel}.zip
+                    # 30.0.1
+                    # https://www.intel.com/content/www/us/en/download/18293/849483/intel-network-adapter-driver-for-windows-10.html
+                    echo https://downloadmirror.intel.com/849483/Wired_driver_30.0.1_32.zip
                     ;;
                 x64)
-                    id=$(
+                    local page
+                    page=$(
                         case "$product_ver" in
-                        10) echo 18293 ;;
-                        11) echo 727998 ;;
-                        2016) echo 18737 ;;
-                        2019) echo 19372 ;;
-                        2022) echo 706171 ;;
-                        2025) echo 838943 ;;
+                        10) echo 18293/intel-network-adapter-driver-for-windows-10.html ;;
+                        11) echo 727998/intel-network-adapter-driver-for-microsoft-windows-11.html ;;
+                        2016) echo 18737/intel-network-adapter-driver-for-windows-server-2016.html ;;
+                        2019) echo 19372/intel-network-adapter-driver-for-windows-server-2019.html ;;
+                        2022) echo 706171/intel-network-adapter-driver-for-windows-server-2022.html ;;
+                        2025) echo 838943/intel-network-adapter-driver-for-windows-server-2025.html ;;
                         esac
                     )
-                    get_intel_download_url "$id" "(Wired_driver|prowin).*${arch_intel}(legacy)?\.(zip|exe)"
+                    get_intel_download_url "$page" "Wired_driver_[0-9\.]+_x64\.zip"
                     ;;
                 esac ;;
             esac
         )
 
-        # 注意 intel 禁止了 aria2 下载
-        # 还使用了 aws waf，要用浏览器通过 js 获取 aws-waf-token cookie 才能下载
-        download_via_browser "$url" $drv/intel.zip
+        download_from_intel "$url" $drv/intel.zip
 
         # inf 可能是 UTF-16 LE？因此用 rg 搜索
         # 用 busybox unzip 解压 win10 驱动时，路径和文件名会粘在一起
@@ -7982,7 +8054,7 @@ EOF
             if download_from_fedorapeople "$checksum" "$drv/virtio/checksum" $can_use_cn_mirror $grace >/dev/null &&
                 grep -Eo -m1 'virtio-win-[0-9][^[:space:]]+\.noarch\.rpm' "$drv/virtio/checksum" |
                 sed -E 's,^virtio-win-(.*)\.noarch\.rpm$,archive-virtio/virtio-win-\1,' |
-                    grep .; then
+                grep .; then
                 ret=0
             fi
             rm -f "$drv/virtio/checksum"
@@ -7991,16 +8063,19 @@ EOF
 
         case "$nt_ver" in
         6.0 | 6.1)
-            if $support_sha256; then
-                if is_xda_non_standard_virtio_scsi; then
-                    dir=archive-virtio/virtio-win-0.1.187-1 # 甲骨文
+            # vista|w7|2k8|2k8R2
+            if is_xda_non_standard_virtio_scsi; then
+                # 甲骨文
+                if $support_sha256; then
+                    dir=archive-virtio/virtio-win-0.1.187-1
                 else
-                    dir=stable-virtio
+                    dir=archive-virtio/virtio-win-0.1.173-9
                 fi
             else
-                dir=archive-virtio/virtio-win-0.1.173-9
+                # 非甲骨文
+                dir=stable-virtio # sha1
             fi
-            ;;                                                # vista|w7|2k8|2k8R2
+            ;;
         6.2 | 6.3) dir=archive-virtio/virtio-win-0.1.215-2 ;; # w8|w8.1|2k12|2k12R2
         *) dir=stable-virtio ;;
         esac
@@ -8485,7 +8560,7 @@ EOF
     add_driver_vmd() {
         info "Add drivers: VMD"
 
-        local id=
+        local page=
         for d in /sys/bus/pci/devices/*; do
             if [ "$(cat "$d/vendor" 2>/dev/null)" = "0x8086" ] &&
                 device=$(sed 's/^0x//' "$d/device" 2>/dev/null); then
@@ -8493,7 +8568,7 @@ EOF
                 # v21
                 if [ "$build_ver" -ge 19041 ] &&
                     [ "$device" = "b06f" ]; then
-                    id=920456
+                    page=920456/intel-rapid-storage-technology-driver-installation-software-for-intel-core-ultra-series-3-platforms.html
                     break
 
                 # v20
@@ -8502,7 +8577,7 @@ EOF
                         [ "$device" = "a77f" ] ||
                         [ "$device" = "7d0b" ] ||
                         [ "$device" = "ad0b" ]; }; then
-                    id=849936
+                    page=849936/intel-rapid-storage-technology-driver-installation-software-with-intel-optane-memory-12th-to-15th-gen-platforms.html
                     break
 
                 # v19
@@ -8510,18 +8585,17 @@ EOF
                     { [ "$device" = "9a0b" ] ||
                         [ "$device" = "467f" ] ||
                         [ "$device" = "a77f" ]; }; then
-                    id=849933
+                    page=849933/intel-rapid-storage-technology-driver-installation-software-with-intel-optane-memory-12th-to-13th-gen-platforms.html
                     break
                 fi
             fi
         done
 
-        if [ -n "$id" ]; then
+        if [ -n "$page" ]; then
             local url
-            url=$(get_intel_download_url "$id" "SetupRST\.exe")
+            url=$(get_intel_download_url "$page" "SetupRST\.exe")
+            download_from_intel $url $drv/SetupRST.exe
 
-            # 注意 intel 禁止了 aria2 下载
-            download_via_browser $url $drv/SetupRST.exe
             apk add 7zip
             7z x $drv/SetupRST.exe -o$drv/SetupRST -i!.text
             7z x $drv/SetupRST/.text -o$drv/vmd
@@ -8699,7 +8773,10 @@ EOF
     winpeshl_ini=$(get_path_in_correct_case /wim/Windows/System32/winpeshl.ini)
 
     download $confhome/windows-setup.bat $startnet_cmd
-    sed -i "s/@installer_part_label@/$INSTALLER_PART_LABEL/gi" $startnet_cmd
+    sed -i \
+        -e "s/@installer_part_label@/$INSTALLER_PART_LABEL/gi" \
+        -e "s/@BootType@/$(is_efi && echo efi || echo bios)/gi" \
+        $startnet_cmd
 
     # dism 手动释放镜像时用
     # sed -i "s|@image_name@|$image_name|" "$startnet.cmd"

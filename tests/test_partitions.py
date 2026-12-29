@@ -348,10 +348,25 @@ create_part
         self.assertNotIn('WRONG_CUSTOM_PATH', trace)
         self.assertIn('ext4 -2GiB 100%', trace)
 
+    def test_installer_partition_cleanup(self):
+        cleanup = TRANS.split('info "Delete installer partition"', 1)[1].split('info "Re-mount disk"', 1)[0]
+        mocks = """
+xda=nvme0n1
+xda() { [ "$1" = installer ] && echo nvme0n1p12; }
+apk() { :; }
+parted() { echo "PARTED $*"; }
+update_part() { echo UPDATE; }
+resize_after_install_cloud_image() { echo RESIZE; }
+cp_finish_partitions() { echo CUSTOM; }
+"""
+        self.ok(mocks + cleanup, 'PARTED /dev/nvme0n1 -s -- rm 12\nUPDATE\nRESIZE')
+        self.ok(mocks + 'custom_partition=1\n' + cleanup, 'CUSTOM')
+
     def entry_parser(self):
         definitions = ENTRY.split('get_long_opts_generic() {', 1)[1].split('# 脚本入口', 1)[0]
         first_scan = ENTRY.split('# 整理参数\n', 1)[1].split('# 初始化重要变量', 1)[0]
-        second_scan = ENTRY.split('# 第二遍扫描\n', 1)[1].split('# 检查必须的参数', 1)[0]
+        # Both getopt passes precede host initialization. Skip straight to option handling.
+        second_scan = ENTRY[ENTRY.index('eval set -- "$OPTS2_STR"'):ENTRY.index('# 检查必须的参数')]
         stubs = '''
 del_empty_lines() { sed '/^[[:space:]]*$/d'; }
 verify_os_name() {
@@ -365,6 +380,13 @@ verify_os_name() {
     @unittest.skipIf('ash' in SHELL, 'Entry CLI uses Bash, not the Alpine runtime shell')
     def test_cli_parser(self):
         parser = self.entry_parser()
+        self.ok('''
+is_in_windows() { return 1; }
+set -- ubuntu 24.04 --kexec --boot-size 2GiB --root-size rest
+''' + parser + '''
+cp_validate
+echo "$use_kexec:$part_boot_size:$part_root_size"
+''', '1:2GiB:rest')
         self.ok('''
 set -- ubuntu 24.04 --root-size 300GiB --boot-size 2GiB --efi-size 512MiB --data-size rest --data-mount /srv/data
 ''' + parser + '''
