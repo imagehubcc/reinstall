@@ -130,6 +130,9 @@ Usage: $reinstall_____ anolis      7|8|23
                        [--no-cloud-kernel]         (only for Debian/Ubuntu/Alpine/openSUSE)
 
                        Ubuntu 24.04 x86_64 custom GPT layout (local bundle required):
+                       [--target-disk DEVICE]    (whole disk)
+                       [--dry-run]               (read-only disk preview)
+                       [--confirm-disk NAME]     (explicit target only; skips erase prompt)
                        [--root-size SIZE|rest]     (optional; min 8GiB, see README defaults)
                        [--boot-size SIZE|0]        (optional separate /boot)
                        [--efi-size SIZE]           (UEFI only; default 512MiB)
@@ -3989,7 +3992,7 @@ build_extra_cmdline() {
         force_old_windows_setup no_auto_drivers no_lockout_threshold \
         elts deb_mirror \
         username ssh_port rdp_port web_port web_path allow_ping hostname dns \
-        custom_partition part_root_size part_boot_size part_efi_size part_data_size part_data_mount part_data_specs; do
+        disk_guard custom_partition part_root_size part_boot_size part_efi_size part_data_size part_data_mount part_data_specs; do
         value=${!key}
         if [ -n "$value" ]; then
             is_need_quote "$value" &&
@@ -4924,9 +4927,11 @@ mod_initrd() {
     zcat /reinstall-initrd | cpio -idm \
         $(is_in_windows && echo --nonmatching 'dev/console' --nonmatching 'dev/null')
 
-    if [ "${custom_partition:-0}" = 1 ]; then
+    if [ "$disk_guard" = 1 ]; then
         # Embed the matching local implementation; never mix in upstream trans.sh.
         cp_embed_installer "$custom_bundle_dir" "$initrd_dir"
+        cp "$custom_bundle_dir/disk-guard.sh" "$initrd_dir/configs/disk-guard.sh"
+        printf '%s:%s:%s\n' "$dg_count" "$dg_id" "$dg_hash" >"$initrd_dir/configs/disk.identity"
     else
         curl -Lo $initrd_dir/trans.sh $confhome/trans.sh
     fi
@@ -5396,6 +5401,7 @@ get_long_opts_generic() {
 help
 debug
 kexec
+dry-run
 force-cn
 commit:
 EOF
@@ -5425,6 +5431,7 @@ img:               debian ubuntu centos almalinux rocky fedora redhat oracle ano
 iso:               ubuntu fnos fygoos
 no-cloud-kernel    debian ubuntu kali alpine opensuse
 minimal            ubuntu
+confirm-disk:      ubuntu
 root-size:         ubuntu
 boot-size:         ubuntu
 efi-size:          ubuntu
@@ -5570,10 +5577,7 @@ if is_in_container; then
     error_and_exit "Not Supported OS in Container.\nPlease use https://github.com/LloydAsp/OsMutation"
 fi
 
-# 不支持安全启动
-if is_secure_boot_enabled; then
-    error_and_exit "Please disable secure boot first."
-fi
+unset disk_guard disk_preview confirm_disk target_given cross_disk dg_id dg_hash dg_count
 
 # 整理参数
 # Normalize the paired data syntax before getopt permutes positional arguments.
@@ -5638,6 +5642,10 @@ while true; do
         set -x
         shift
         ;;
+    --dry-run)
+        disk_preview=1
+        shift
+        ;;
     --force-cn)
         # 仅为了方便测试
         force_cn=1
@@ -5661,6 +5669,9 @@ while true; do
         ;;
     *)
         OPTS2_ARR+=("$1")
+        case ",$long_opts," in
+            *",${1#--}:,"*) OPTS2_ARR+=("$2"); shift ;;
+        esac
         shift
         ;;
     esac
@@ -5678,28 +5689,53 @@ if ! OPTS2_STR=$(
 fi
 
 # 初始化重要变量
-# wmic 随时会用到
-# wmic 需要下载 wmic.ps1，需要从 confhome 得到，要先将 confhome 改成国内
-# 而 wmic.ps1 又放在 $tmp 目录，因此要先创建临时目录
-# 处理 --frpc-config 时会下载文件，因此在处理参数前就创建临时目录
-mkdir_clear "$tmp"
-init_basearch
-init_confhome
+# Preview must not install mokutil, create temporary directories or probe mirrors.
+if [ "$disk_preview" = 1 ]; then
+    [ "$distro" = ubuntu ] && [ "$releasever" = 24.04 ] && ! is_in_windows ||
+        error_and_exit 'Disk preview requires Linux to Ubuntu 24.04.'
+    init_basearch
+else
+    # 不支持安全启动
+    if is_secure_boot_enabled; then
+        error_and_exit "Please disable secure boot first."
+    fi
 
-if ! is_use_kexec; then
-    init_bootloader_facts
+    # 初始化重要变量
+    # wmic 随时会用到
+    # wmic 需要下载 wmic.ps1，需要从 confhome 得到，要先将 confhome 改成国内
+    # 而 wmic.ps1 又放在 $tmp 目录，因此要先创建临时目录
+    # 处理 --frpc-config 时会下载文件，因此在处理参数前就创建临时目录
+    mkdir_clear "$tmp"
+    init_basearch
+    init_confhome
+
+    if ! is_use_kexec; then
+        init_bootloader_facts
+    fi
+
+    if [ "$distro" = reset ]; then
+        reset_and_exit
+    fi
+
+    # 安装必备组件
+    install_pkg curl grep
+
 fi
-
-if [ "$distro" = reset ]; then
-    reset_and_exit
-fi
-
-# 安装必备组件
-install_pkg curl grep
 
 eval set -- "$OPTS2_STR"
 # shellcheck disable=SC2034
 while true; do
+    if [ "$disk_preview" = 1 ]; then
+        case "$1" in
+            -- | --target-disk | --confirm-disk | --ci | --installer | --iso | --root-size | --boot-size | --efi-size | --data-size | --data-mount) ;;
+            *)
+                case ",$long_opts," in
+                    *",${1#--}:,"*) shift 2 ;;
+                    *) shift ;;
+                esac
+                continue ;;
+        esac
+    fi
     case "$1" in
     --ci)
         cloud_image=1
@@ -5972,7 +6008,14 @@ EOF
         esac
         shift 2
         ;;
+    --confirm-disk)
+        [ -z "$confirm_disk" ] && [ -n "$2" ] || error_and_exit 'Invalid or repeated --confirm-disk.'
+        confirm_disk=$2
+        shift 2
+        ;;
     --target-disk)
+        [ -z "$target_given" ] || error_and_exit 'Only one --target-disk is allowed.'
+        target_given=1
         xda=${2##*/dev/}
         if ! [ -b "/dev/$xda" ]; then
             error_and_exit "Can't not find Disk $2."
@@ -6027,10 +6070,17 @@ done
 # 检查必须的参数
 verify_os_args
 
-if [ "${custom_partition:-0}" = 1 ]; then
+if [ "$distro" = ubuntu ] && [ "$releasever" = 24.04 ] && [ "$basearch" = x86_64 ] &&
+    ! is_force_use_installer && [ -z "$iso" ] && ! is_in_windows; then
+    guarded_ubuntu=1
+else
+    guarded_ubuntu=0
+    [ -z "$disk_preview$confirm_disk" ] || error_and_exit 'Disk protection requires Ubuntu 24.04 x86_64 cloud installation.'
+fi
+if [ "$guarded_ubuntu" = 1 ] || [ "$custom_partition" = 1 ]; then
     custom_bundle_dir=$(dirname "$THIS_SCRIPT")
-    for file in partition-layout.sh trans.sh UPSTREAM_COMMIT; do
-        [ -f "$custom_bundle_dir/$file" ] || error_and_exit "Custom layout needs the complete local bundle: missing $file"
+    for file in disk-guard.sh partition-layout.sh trans.sh UPSTREAM_COMMIT; do
+        [ -f "$custom_bundle_dir/$file" ] || error_and_exit "Disk protection needs the complete local bundle: missing $file"
     done
     # shellcheck source=partition-layout.sh
     # shellcheck disable=SC1091
@@ -6039,7 +6089,9 @@ if [ "${custom_partition:-0}" = 1 ]; then
         ! grep -qx '# CUSTOM_PARTITION_API=2' "$custom_bundle_dir/trans.sh"; then
         error_and_exit 'Custom partition module/installer API mismatch.'
     fi
-    cp_validate || error_and_exit 'Invalid custom partition options.'
+    if [ "$custom_partition" = 1 ]; then
+        cp_validate || error_and_exit 'Invalid custom partition options.'
+    fi
     if [ "$distro" != ubuntu ] || [ "$releasever" != 24.04 ] ||
         [ "$basearch" != x86_64 ] || is_force_use_installer || is_in_windows; then
         error_and_exit 'Custom layout currently supports Linux to Ubuntu 24.04 x86_64 cloud-image installation only.'
@@ -6047,6 +6099,11 @@ if [ "${custom_partition:-0}" = 1 ]; then
     if ! is_efi && [ -n "${part_efi_size:-}" ]; then
         error_and_exit '--efi-size is only valid in UEFI mode.'
     fi
+    [ "$guarded_ubuntu" = 1 ] || error_and_exit 'Unsupported protected target.'
+    grep -qx '# DISK_GUARD_API=1' "$custom_bundle_dir/trans.sh" || error_and_exit 'Missing disk guard runtime.'
+    . "$custom_bundle_dir/disk-guard.sh"
+    dg_preflight || error_and_exit 'Disk safety check failed. Installation stopped.'
+    if [ "$disk_preview" = 1 ]; then exit 0; fi
     # Pin upstream auxiliary files to the exact base used for this bundle.
     custom_upstream_commit=$(cat "$custom_bundle_dir/UPSTREAM_COMMIT")
     [[ "$custom_upstream_commit" =~ ^[0-9a-f]{40}$ ]] || error_and_exit 'Invalid UPSTREAM_COMMIT.'

@@ -177,23 +177,34 @@ class VM:
         # QEMU forwards the same host port throughout the test.
         pass
 
+    def setup_disks(self):
+        return self.target_disk
+
+    def before_first_boot(self):
+        pass
+
+    def after_first_reboot(self):
+        pass
+
     def prepare_install(self):
         self.wait('test -f /var/lib/cloud/instance/boot-finished && echo BOOTSTRAP_READY', 'BOOTSTRAP_READY', 900)
         self.ssh('mkdir -p /root/ci-source')
         self.ssh('tar -xzf - -C /root/ci-source', (self.work / 'source.tar.gz').read_bytes(), timeout=120)
         self.ssh('cat >/root/ci-source/ci-key.pub', self.key.with_suffix('.pub').read_bytes())
+        original_disk = self.setup_disks()
         script = r'''#!/bin/bash
 set -euo pipefail
 trap 'echo CI_INSTALL_FAILED' ERR
 __PREPARE_GUARD__
 test "$(blockdev --getsize64 __DISK__)" = 34359738368
-test "$(findmnt -n -o SOURCE /)" = __DISK__1
+test "$(findmnt -n -o SOURCE /)" = __ORIGINAL__1
 cd /root/ci-source
 bash reinstall.sh ubuntu 24.04 --username root --ssh-key /root/ci-source/ci-key.pub \
   --target-disk __DISK__ --ssh-port __PORT__ --boot-size 2GiB __LAYOUT_OPTIONS__ __ENTRY_OPTIONS__ --hold 2
 echo CI_PREPARE_DONE
 '''
         script = (script.replace('__LAYOUT_OPTIONS__', LAYOUTS[self.layout])
+                  .replace('__ORIGINAL__', original_disk)
                   .replace('__DISK__', self.target_disk)
                   .replace('__PORT__', str(self.install_port))
                   .replace('__ENTRY_OPTIONS__', self.entry_options)
@@ -207,11 +218,13 @@ echo CI_PREPARE_DONE
         time.sleep(15)
         output = self.wait(
             'test -f /etc/alpine-release && { tail -30 /reinstall.log; ' +
-            'grep -iq "hold 2" /reinstall.log && echo CI_INSTALL_DONE; }',
+            'if grep -iq "hold 2" /reinstall.log; then echo CI_INSTALL_DONE; '
+            'elif grep -Fq "***** ERROR *****" /reinstall.log; then echo CI_INSTALL_FAILED; fi; }',
             'CI_INSTALL_DONE', 2700)
         self.note(output[-2500:])
         code, log = self.ssh('cat /reinstall.log', timeout=120)
         (self.work / 'installer.log').write_text(log, encoding='utf-8')
+        self.before_first_boot()
         # Validate filesystem and UUID layout before allowing installed OS to boot.
         self.ssh(f'''set -e
 test "$(blockdev --getsize64 {self.target_disk}2)" = 2147483648
@@ -234,6 +247,7 @@ sync
 ''')
         self.ssh('nohup sh -c "sleep 2; reboot" >/dev/null 2>&1 </dev/null &')
         time.sleep(15)
+        self.after_first_reboot()
 
     def verify(self, phase):
         output = self.wait(f'test ! -f /etc/alpine-release && test -f {self.marker} && echo INSTALLED_READY',

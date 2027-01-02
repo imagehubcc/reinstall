@@ -50,6 +50,33 @@ class Partitions(unittest.TestCase):
             self.assertIn(message, result.stderr)
         return result
 
+    def test_disk_guard(self):
+        guard = """
+. ./disk-guard.sh
+dg_disks() { echo sda; echo sdb; }
+dg_ptuuid() { if [ "$1" = sdb ]; then echo wanted; else echo other; fi; }
+dg_fingerprint() { echo expected; }
+dg_writable() { :; }
+dg_check_members() { :; }
+dg_count=2 dg_id=wanted dg_hash=expected disk_guard=1 xda=sdb
+"""
+        self.ok(guard + 'dg_resolve', 'sdb')
+        self.ok(guard + 'dg_before_wipe')
+        self.bad(guard + 'xda=sda; dg_before_wipe', 'changed before wipe')
+        self.bad(guard + 'dg_ptuuid() { echo wanted; }; dg_resolve', 'Ambiguous')
+        self.bad(guard + 'dg_id=missing; dg_resolve', 'missing')
+        self.bad(guard + 'dg_count=3; dg_resolve', 'count changed')
+        self.bad(guard + 'dg_hash=wrong; dg_resolve', 'Hardware identity')
+        self.bad(guard + 'dg_id=; dg_ptuuid() { :; }; dg_resolve', 'Ambiguous')
+        self.bad(guard + 'dg_confirm </dev/null', 'not confirmed')
+        self.bad(guard + 'confirm_disk=sdb; dg_confirm', 'must match')
+        self.bad(guard + 'confirm_disk=sda target_given=1; dg_confirm', 'must match')
+        self.ok(guard + 'confirm_disk=sdb target_given=1; dg_confirm')
+        self.ok(guard + 'echo sdb | dg_confirm')
+        self.ok(guard + 'dg_count=1; dg_confirm </dev/null')
+        for signature in ['linux_raid_member', 'LVM2_member', 'isw_raid_member', 'zfs_member', 'crypto_LUKS', 'btrfs']:
+            self.bad(guard + 'dg_check_signature /dev/sdb1 ' + signature, 'Protected member')
+
     def test_units(self):
         for value, mib in [('300GiB', 307200), ('300GB', 286103), ('2TiB', 2097152),
                            ('512MiB', 512), ('1TB', 953675), ('8G', 8192), ('9MB', 9)]:

@@ -52,6 +52,8 @@ python -m pip install paramiko pycdlib
 python tests/install_hyperv.py --ref HEAD
 ```
 
+跨盘回归使用 `python tests/install_hyperv.py --ref HEAD --force-cn --cross-disk`。每台新虚拟机挂载 40 GiB 原系统盘、32 GiB 目标盘和 512 MiB 数据盘，核对原系统样本文件、数据盘整盘 SHA-256 和新系统 PTUUID。先观察自然启动结果。若 BIOS 仍进入原系统，测试会关机后仅交换本轮两块 IDE 测试盘的顺序，再验证重启和冷启动。报告中 `boot_selection` 区分自动与手动选盘。
+
 日常重跑只需执行第二行。`--ref` 可传提交号或分支名。脚本锁定该提交后用 `git archive` 导出源码，
 未提交的改动不会送入虚拟机。也可以从可信的维护检出运行测试驱动，以 `--source` 指向另一个候选检出。
 
@@ -81,7 +83,7 @@ Gen 1 BIOS 和 Gen 2 UEFI 虚拟机，各使用一块新的 32 GiB 虚拟硬盘�
 ```sh
 python3 tests/test_partitions.py
 PARTITION_SHELL='busybox ash' python3 tests/test_partitions.py
-shellcheck -s bash partition-layout.sh partition-plan.sh tests/loop-layout.sh
+shellcheck -s bash disk-guard.sh partition-layout.sh partition-plan.sh tests/loop-layout.sh
 bash -n reinstall.sh
 bash -n trans.sh
 python3 tools/build-bundle.py

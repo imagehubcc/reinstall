@@ -9,7 +9,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
-    'reinstall.sh', 'trans.sh', 'partition-layout.sh', 'partition-plan.sh',
+    'reinstall.sh', 'trans.sh', 'disk-guard.sh', 'partition-layout.sh', 'partition-plan.sh',
     'UPSTREAM_COMMIT', 'CUSTOM-PARTITIONS.md', 'VPS-VALIDATION.md', 'LICENSE',
 )
 
@@ -28,7 +28,7 @@ def build():
         'upstream_commit': (ROOT / 'UPSTREAM_COMMIT').read_text().strip(),
         'source_commit': revision,
         'working_tree_modified': dirty,
-        'partition_api': 1,
+        'partition_api': 2,
         'files': {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()},
     }
     contents['MANIFEST.json'] = (json.dumps(manifest, indent=2) + '\n').encode()

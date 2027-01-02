@@ -259,6 +259,7 @@ cp_create() {
     # cp_prepare has finished BEFORE the first destructive command.
     apk add parted e2fsprogs wipefs
     if is_efi; then apk add dosfstools; fi
+    if [ "${disk_guard:-0}" = 1 ]; then dg_before_wipe || error_and_exit 'Disk check failed'; fi
     wipefs -a -f "/dev/$xda"
     parted "/dev/$xda" -s -- mklabel gpt
     dev_efi='' dev_grub='' dev_boot='' dev_data=''

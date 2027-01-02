@@ -1,5 +1,6 @@
 #!/bin/ash
 # CUSTOM_PARTITION_API=2
+# DISK_GUARD_API=1
 # shellcheck shell=dash
 # shellcheck disable=SC2086,SC3047,SC3036,SC3010,SC3001,SC3060,SC3015
 # alpine 默认使用 busybox ash
@@ -3194,6 +3195,7 @@ create_part() {
     # 清除分区表
     # https://github.com/bin456789/reinstall/issues/638
     apk add wipefs
+    if [ "$disk_guard" = 1 ]; then dg_before_wipe || error_and_exit 'Disk check failed'; fi
     wipefs -a -f /dev/$xda
     apk del wipefs
 
@@ -6240,6 +6242,11 @@ EOF
     # centos8 如果用alpine格式化xfs，grub2-mkconfig和grub2里面都无法识别xfs分区
     mount_nouuid /dev/$os_part /nbd/
     mount_pseudo_fs /nbd/
+    # Never reuse the source image UUID on another disk of the same host.
+    if [ "$disk_guard" = 1 ]; then
+        os_part_uuid=$(cat /proc/sys/kernel/random/uuid)
+        efi_part_uuid=
+    fi
     case "$os_part_fstype" in
     ext4) chroot /nbd mkfs.ext4 -F -L "$os_part_label" -U "$os_part_uuid" "/dev/$(xda os)" ;;
     xfs) chroot /nbd mkfs.xfs -f -L "$os_part_label" -m uuid=$os_part_uuid "/dev/$(xda os)" ;;
@@ -6346,6 +6353,8 @@ EOF
     fi
     if [ "${custom_partition:-0}" = 1 ]; then
         cp_mount_data
+        cp_write_fstab /os
+    elif [ "$disk_guard" = 1 ]; then
         cp_write_fstab /os
     fi
 
@@ -9211,13 +9220,17 @@ trans() {
     ensure_service_started modloop
 
     cat /proc/cmdline
-    clear_previous
+    if [ "$disk_guard" != 1 ]; then clear_previous; fi
     add_community_repo
 
     # 需要在重新分区之前，找到主硬盘
     # 重新运行脚本时，可指定 xda
     # xda=sda ash trans.start
-    if [ -z "$xda" ]; then
+    if [ "$disk_guard" = 1 ]; then
+        apk add util-linux
+        dg_restore || error_and_exit 'Disk identity mismatch. No disk wiped.'
+        clear_previous
+    elif [ -z "$xda" ]; then
         find_xda
     fi
 
@@ -9352,6 +9365,16 @@ rm -f /etc/runlevels/default/local
 
 # 提取变量
 extract_env_from_cmdline
+
+if [ -e /configs/disk.identity ] || [ "$custom_partition" = 1 ]; then
+    [ "$disk_guard" = 1 ] || error_and_exit 'Missing disk safety flag.'
+fi
+if [ "$disk_guard" = 1 ]; then
+    [ -z "$1" ] && [ -s /configs/disk.identity ] && [ -s /configs/disk-guard.sh ] ||
+        error_and_exit 'Guarded installation requires the pinned runtime and disk record.'
+    . /configs/disk-guard.sh
+    . /configs/partition-layout.sh
+fi
 
 # 用户指定的主机名/DNS/镜像（extra_hostname / extra_dns / extra_cn_mirror）
 # user_dns 单独保存，因为 trans.sh 内部有 for dns in ... 循环会覆盖 dns

@@ -16,7 +16,7 @@
 
 自定义分区目前仅支持 **Linux → Ubuntu 24.04 x86_64 云镜像安装**。使用普通 GPT 分区，root/boot/data 为 ext4，EFI 为 FAT32。
 不支持新增参数的场景：其他发行版或版本、ARM、Windows 入口、ISO 安装、LVM、软件 RAID、阵列创建或调整、加密及保留已有分区。
-**不传自定义分区参数时，沿用原作者脚本的默认安装逻辑和功能**；其他系统及用法参阅 [上游文档](https://github.com/bin456789/reinstall#readme)。
+**不传分区参数时沿用上游默认布局，Ubuntu 24.04 x86_64 云镜像安装仍执行磁盘保护**；其他系统及用法参阅 [上游文档](https://github.com/bin456789/reinstall#readme)。
 
 ## 使用
 
@@ -90,6 +90,19 @@ sudo bash reinstall.sh ubuntu 24.04 \
 每个 `--data-size 大小 /挂载点` 创建一个独立 ext4 分区，均位于同一目标磁盘。`/data` 只是默认挂载点，`/home`、`/opt` 等允许的路径使用相同机制。
 旧用法 `--data-size rest --data-mount /home` 和省略挂载点时默认 `/data` 的行为保留；新旧语法不能混用。
 `/etc`、`/usr`、`/var` 等关键系统目录及符号链接路径不支持。重装仍会清空目标磁盘，不保留原有数据。
+
+## 多盘服务器
+
+从 Linux 安装 Ubuntu 24.04 x86_64 云镜像时，请使用完整仓库。先核对型号、序列号、WWN 和容量，再预演。以下设备名仅为示例。
+
+```sh
+sudo bash reinstall.sh ubuntu 24.04 --target-disk /dev/sdb --boot-size 2GiB --dry-run
+```
+
+- `--dry-run` 只检查选盘和布局，不下载镜像、不改引导、不写分区表。临时安装区按 2 GiB 估算，实际安装会按镜像重算。确认后去掉该参数。
+- `--target-disk` 指定一块整盘，可用设备名或 `/dev/disk/by-id/` 链接。省略时自动查找根分区所在的唯一磁盘。多盘时需输入目标盘名（如 `sdb`）确认。无人值守可显式配对 `--target-disk /dev/sdb --confirm-disk sdb`，仅跳过清盘确认。
+- 安装环境重新核对磁盘数量、分区表 ID、容量及可读的硬件标识。标识冲突、目标变化、分区设备或检测到 RAID、LVM、ZFS、Btrfs、LUKS 等签名时停止。空盘需有可唯一识别的硬件标识。不能创建软件 RAID。
+- 目标盘会全部重建，`rest` 只使用该盘空间。跨盘安装会使用原系统的引导配置，可能修改 EFI 启动项，不迁移其他磁盘的挂载配置。**BIOS 可能仍启动原系统**，请准备带外控制台并确认固件优先启动新盘。其他安装方式不适用上述保护。
 
 ## 分区参数
 

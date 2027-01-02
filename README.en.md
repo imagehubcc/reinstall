@@ -32,6 +32,20 @@ With `--hold 2`, the installer pauses after completion with the new system mount
 
 BIOS/UEFI is detected automatically. UEFI defaults to a 512MiB EFI partition; BIOS uses a 1MiB BIOS-GRUB partition. `--efi-size` is an optional UEFI-only override and is rejected on BIOS before disk partitioning.
 
+## Multiple disks
+
+For Linux to Ubuntu 24.04 x86_64 cloud installs, use the complete checkout even with the default layout. Check the disk inventory first. Replace the sample name before running.
+
+```sh
+sudo bash reinstall.sh ubuntu 24.04 --target-disk /dev/sdb --boot-size 2GiB --dry-run
+```
+
+The preview checks disk selection and layout without downloads, boot changes or disk writes. It estimates a 2 GiB temporary installer. Remove `--dry-run` to prepare installation. Select a whole device or a `/dev/disk/by-id/` link. The default is the unique disk backing root. On multi-disk hosts type the device name to confirm. For automation, `--target-disk /dev/sdb --confirm-disk sdb` skips only that prompt.
+
+The installer rechecks disk count, PTUUID, size and available hardware identifiers. It refuses ambiguous or changed targets, partitions and detected RAID, LVM, ZFS, Btrfs or LUKS members. Blank disks require unique hardware identity. Software RAID creation is unsupported. Only the target is repartitioned. Boot preparation can modify the original system and EFI boot entries. Keep console access and check firmware priority, particularly with BIOS. Other installation paths do not have these checks.
+
+## Partition options
+
 | Option | Purpose |
 | --- | --- |
 | `--root-size SIZE` or `--root-size rest` | Optional; fixed size minimum 8GiB; omission rules below |
