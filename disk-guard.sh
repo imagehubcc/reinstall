@@ -22,18 +22,29 @@ dg_ptuuid() {
 
 # Read sysfs directly. Alpine may not have udev's SERIAL/WWN database.
 dg_fingerprint() {
-    local dir=/sys/block/$1 key value ids='' model='' size digest
+    dg_fingerprint_dir "/sys/block/$1" "$2"
+}
+
+dg_fingerprint_dir() {
+    local dir=$1 key value ids='' model='' size digest
     size=$(cat "$dir/size") || return 1
     [ "$size" -gt 0 ] || return 1
     for key in wwid device/wwid serial device/serial device/vpd_pg80 device/model; do
         [ -f "$dir/$key" ] || continue
-        value=$(sha256sum <"$dir/$key") || return 1
+        # Some SCSI drivers expose device/serial but return ENXIO on read.
+        # Treat that as absent only with another ID. A previously readable
+        # serial disappearing still changes the fingerprint and blocks wiping.
+        if ! value=$(sha256sum 2>/dev/null <"$dir/$key"); then
+            if [ "$key" = device/serial ] && [ -n "$ids" ]; then continue; fi
+            dg_fail "Cannot read $dir/$key"
+            return 1
+        fi
         case "$key" in
             device/model) model=${value%% *} ;;
             *) ids="$ids|$key=${value%% *}" ;;
         esac
     done
-    [ -n "$ids" ] || [ -n "$2" ] || { dg_fail "No PTUUID or hardware ID for /dev/$1"; return 1; }
+    [ -n "$ids" ] || [ -n "$2" ] || { dg_fail "No PTUUID or hardware ID for $dir"; return 1; }
     digest=$(printf '%s' "$size:$ids:$model" | sha256sum) || return 1
     printf '%s\n' "${digest%% *}"
 }

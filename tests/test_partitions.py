@@ -50,6 +50,27 @@ class Partitions(unittest.TestCase):
             self.assertIn(message, result.stderr)
         return result
 
+    def test_unreadable_scsi_serial(self):
+        self.ok("""
+. ./disk-guard.sh
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+mkdir "$dir/device"
+echo 12345 > "$dir/size"
+echo id > "$dir/device/wwid"
+expected=$(dg_fingerprint_dir "$dir" gpt)
+echo serial > "$dir/device/serial"
+with_serial=$(dg_fingerprint_dir "$dir" gpt)
+[ "$expected" != "$with_serial" ]
+sha256sum() {
+    if [ "$key" = device/serial ]; then return 1; fi
+    command sha256sum
+}
+[ "$expected" = "$(dg_fingerprint_dir "$dir" gpt)" ]
+rm "$dir/device/wwid"
+if dg_fingerprint_dir "$dir" gpt; then exit 1; fi
+""")
+
     def test_disk_guard(self):
         guard = """
 . ./disk-guard.sh
