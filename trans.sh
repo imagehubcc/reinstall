@@ -1,6 +1,7 @@
 #!/bin/ash
 # CUSTOM_PARTITION_API=2
 # DISK_GUARD_API=1
+# RAID_API=1
 # shellcheck shell=dash
 # shellcheck disable=SC2086,SC3047,SC3036,SC3010,SC3001,SC3060,SC3015
 # alpine 默认使用 busybox ash
@@ -3155,6 +3156,7 @@ _xda() {
 }
 
 xda() {
+    if [ -n "$raid_level" ] && [ "$1" = os ]; then echo "${dev_os#/dev/}"; return; fi
     # 传进来的是空值或 1 2 3 等
     if [ -z "$1" ] || is_digit "$1"; then
         _xda "$1"
@@ -5173,7 +5175,11 @@ download_qcow() {
     info "Download qcow2 image"
 
     mkdir -p /installer
-    mount "/dev/$(xda installer)" /installer
+    if [ -n "$raid_level" ]; then
+        mount -t tmpfs -o size=2G tmpfs /installer
+    else
+        mount "/dev/$(xda installer)" /installer
+    fi
 
     qcow_file=/installer/cloud_image.qcow2
     if [ -n "$img_type_warp" ]; then
@@ -5930,6 +5936,7 @@ EOF
 
         # 避免 do-release-upgrade 时自动执行 dpkg-reconfigure grub-xx 但是 efi/biosgrub 分区不存在而导致报错
         # shellcheck disable=SC2046
+        if [ "$raid_level" = 0 ] || [ "$raid_level" = 1 ]; then raid_prepare_os "$os_dir"; fi
         chroot_apt_remove $os_dir $(is_efi && echo 'grub-pc' || echo 'grub-efi*' 'shim*')
         chroot_apt_autoremove $os_dir
 
@@ -6087,8 +6094,7 @@ EOF
         # 处理 40-force-partuuid.cfg
         force_partuuid_cfg=$os_dir/etc/default/grub.d/40-force-partuuid.cfg
         if [ -e $force_partuuid_cfg ]; then
-            if is_virt; then
-                # 更改写死的 partuuid
+            if [ -z "$raid_level" ] && is_virt; then
                 os_part_uuid=$(lsblk -rno PARTUUID "/dev/$(xda os)")
                 sed -i "s/^GRUB_FORCE_PARTUUID=.*/GRUB_FORCE_PARTUUID=$os_part_uuid/" $force_partuuid_cfg
             else
@@ -6100,9 +6106,8 @@ EOF
         # 要重新生成 grub.cfg，因为
         # 1 我们删除了 boot 分区
         # 2 改动了 /etc/default/grub.d/40-force-partuuid.cfg
+        if [ "$raid_level" = 0 ] || [ "$raid_level" = 1 ]; then raid_finish_os; fi
         chroot $os_dir update-grub
-
-        # 还原 grub 配置（os prober）
         mv $os_dir/etc/default/grub.orig $os_dir/etc/default/grub
 
         # fstab
@@ -6335,7 +6340,9 @@ EOF
     # 删除 installer 分区并扩容
     info "Delete installer partition"
     apk add parted
-    if [ "${custom_partition:-0}" = 1 ]; then
+    if [ -n "$raid_level" ]; then
+        : # Image staged in RAM, final layout already allocated.
+    elif [ "${custom_partition:-0}" = 1 ]; then
         cp_finish_partitions
     else
         installer_part_id=$(xda installer | grep -Eo '[0-9]+$')
@@ -9228,8 +9235,17 @@ trans() {
     # xda=sda ash trans.start
     if [ "$disk_guard" = 1 ]; then
         apk add util-linux
-        dg_restore || error_and_exit 'Disk identity mismatch. No disk wiped.'
-        clear_previous
+        if [ -n "$raid_level" ]; then
+            [ "$img_type" = qemu ] && is_use_cloud_image && [ "$custom_partition" = 1 ] ||
+                error_and_exit 'RAID requires Ubuntu cloud qcow2'
+            apk add mdadm parted e2fsprogs dosfstools wipefs qemu-img
+            modprobe raid0
+            modprobe raid1
+            raid_restore || error_and_exit 'RAID identity mismatch. No disk wiped.'
+        else
+            dg_restore || error_and_exit 'Disk identity mismatch. No disk wiped.'
+            clear_previous
+        fi
     elif [ -z "$xda" ]; then
         find_xda
     fi
@@ -9273,8 +9289,15 @@ trans() {
     elif is_use_cloud_image; then
         case "$img_type" in
         qemu)
-            create_part
-            download_qcow
+            if [ -n "$raid_level" ]; then
+                awk '/^MemAvailable:/{exit ($2 < 2097152)}' /proc/meminfo || error_and_exit 'RAID requires at least 2GiB free RAM in Alpine'
+                download_qcow
+                qemu-img check -f qcow2 "$qcow_file"
+                raid_create
+            else
+                create_part
+                download_qcow
+            fi
             case "$distro" in
             centos | almalinux | rocky | oracle | redhat | anolis | opencloudos | openeuler)
                 # 这几个系统云镜像系统盘是8~9g xfs，而我们的目标是能在5g硬盘上运行，因此改成复制系统文件
@@ -9336,7 +9359,11 @@ trans() {
     # 需要用到 lsblk efibootmgr ，只要 1M 左右容量
     # 因此 alpine 不单独处理
     if is_efi; then
-        del_invalid_efi_entry
+        if [ "$raid_level" = 0 ] || [ "$raid_level" = 1 ]; then
+            (xda=$rdb; add_default_efi_to_nvram)
+        elif [ -z "$raid_level" ]; then
+            del_invalid_efi_entry
+        fi
         add_default_efi_to_nvram
     fi
 
@@ -9366,6 +9393,12 @@ rm -f /etc/runlevels/default/local
 # 提取变量
 extract_env_from_cmdline
 
+if [ -e /configs/raid.identity ] || [ -n "$raid_level" ]; then
+    [ "$disk_guard" = 1 ] && [ "$custom_partition" = 1 ] && [ -n "$raid_level" ] &&
+        [ -s /configs/raid.identity ] && [ -f /configs/raid.members ] && [ -s /configs/raid-layout.sh ] ||
+        error_and_exit 'Missing RAID runtime or identity'
+    . /configs/raid-layout.sh
+fi
 if [ -e /configs/disk.identity ] || [ "$custom_partition" = 1 ]; then
     [ "$disk_guard" = 1 ] || error_and_exit 'Missing disk safety flag.'
 fi

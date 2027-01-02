@@ -68,6 +68,11 @@ if ($cross) {
         Add-VMHardDiskDrive -VM $vm -ControllerType SCSI -Path $target
     }
     Add-VMHardDiskDrive -VM $vm -ControllerType SCSI -Path $data
+    if ($env:REINSTALL_HV_RAID) {
+        $other=Join-Path $env:REINSTALL_HV_WORK 'other.vhdx'
+        New-VHD -Path $other -SizeBytes 768MB -Dynamic | Out-Null
+        Add-VMHardDiskDrive -VM $vm -ControllerType SCSI -Path $other
+    }
 }
 Start-VM -VM $vm | Out-Null
 [string]$vm.Id
@@ -151,7 +156,7 @@ class HyperV(VM):
             shutil.copyfileobj(src, dst, length=4 * 1024 * 1024)
         self.vm_id = str(uuid.UUID(powershell(
             CREATE_VM, NAME=self.name, DISK=disk, WORK=self.work, SEED=self.work / 'seed.iso',
-            CROSS=self.cross, SWITCH=self.switch, GENERATION=1 if self.firmware == 'bios' else 2)))
+            CROSS=self.cross, RAID=self.raid or "", SWITCH=self.switch, GENERATION=1 if self.firmware == 'bios' else 2)))
         self.note(f'{self.firmware}: started {self.name}')
 
     def is_running(self):
@@ -365,6 +370,7 @@ apt-get indextargets --format '$(URI)' | grep -F '/dists/noble-security/' | sort
 
 
 def verify_guest(firmware, args, work, revision):
+    first = args.raid
     directory = work / firmware
     directory.mkdir()
     result = {'commit': revision, 'firmware': firmware, 'layout': args.layout,
@@ -377,13 +383,18 @@ def verify_guest(firmware, args, work, revision):
         vm.dns = args.dns
         if vm.network:
             vm.address = vm.network[10 if firmware == 'bios' else 11]
-        vm.cross = args.cross_disk
+        vm.raid = first
+        vm.cross = args.cross_disk or bool(first)
         vm.evidence = result
         vm.setup()
         vm.start()
-        vm.prepare_install()
-        vm.verify('first installed boot')
-        vm.maintenance()
+        if first:
+            from raid_hyperv import run_suite
+            run_suite(vm, first, powershell)
+        else:
+            vm.prepare_install()
+            vm.verify('first installed boot')
+            vm.maintenance()
         result['passed'] = True
         if args.force_cn:
             result['security_mirror'] = 'mirror.nju.edu.cn'
@@ -414,6 +425,7 @@ def main():
     parser.add_argument('--switch', default='Default Switch', help='Existing dedicated test switch')
     parser.add_argument('--network', type=ipaddress.IPv4Network, help='Dedicated /24, gateway .1, guests .10 and .11')
     parser.add_argument('--dns', type=ipaddress.IPv4Address, action='append', help='Static network DNS (repeatable)')
+    parser.add_argument('--raid', choices=['0', '1'], help='Fresh dual-disk MD installation and conversion sequence')
     parser.add_argument('--serial', action='store_true', help='Run one VM at a time')
     args = parser.parse_args()
     if args.switch != 'Default Switch' or args.network or args.dns:

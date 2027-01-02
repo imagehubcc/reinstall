@@ -9,7 +9,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = (
-    'reinstall.sh', 'trans.sh', 'disk-guard.sh', 'partition-layout.sh', 'partition-plan.sh',
+    'reinstall.sh', 'trans.sh', 'disk-guard.sh', 'raid-layout.sh', 'partition-layout.sh', 'partition-plan.sh',
     'UPSTREAM_COMMIT', 'CUSTOM-PARTITIONS.md', 'VPS-VALIDATION.md', 'LICENSE',
 )
 

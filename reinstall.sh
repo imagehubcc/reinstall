@@ -132,6 +132,7 @@ Usage: $reinstall_____ anolis      7|8|23
                        Ubuntu 24.04 x86_64 custom GPT layout (local bundle required):
                        [--target-disk DEVICE]    (whole disk)
                        [--dry-run]               (read-only disk preview)
+                       [--raid 0|1|same|none] [--raid-disks DISK,DISK] [--rebuild-raid]
                        [--confirm-disk NAME]     (explicit target only; skips erase prompt)
                        [--root-size SIZE|rest]     (optional; min 8GiB, see README defaults)
                        [--boot-size SIZE|0]        (optional separate /boot)
@@ -3992,7 +3993,7 @@ build_extra_cmdline() {
         force_old_windows_setup no_auto_drivers no_lockout_threshold \
         elts deb_mirror \
         username ssh_port rdp_port web_port web_path allow_ping hostname dns \
-        disk_guard custom_partition part_root_size part_boot_size part_efi_size part_data_size part_data_mount part_data_specs; do
+        disk_guard raid_level custom_partition part_root_size part_boot_size part_efi_size part_data_size part_data_mount part_data_specs; do
         value=${!key}
         if [ -n "$value" ]; then
             is_need_quote "$value" &&
@@ -4930,6 +4931,10 @@ mod_initrd() {
     if [ "$disk_guard" = 1 ]; then
         # Embed the matching local implementation; never mix in upstream trans.sh.
         cp_embed_installer "$custom_bundle_dir" "$initrd_dir"
+        if [ -n "$raid_level" ]; then
+            cp "$custom_bundle_dir/raid-layout.sh" "$initrd_dir/configs/"
+            raid_save "$initrd_dir/configs"
+        fi
         cp "$custom_bundle_dir/disk-guard.sh" "$initrd_dir/configs/disk-guard.sh"
         printf '%s:%s:%s\n' "$dg_count" "$dg_id" "$dg_hash" >"$initrd_dir/configs/disk.identity"
     else
@@ -5432,6 +5437,9 @@ iso:               ubuntu fnos fygoos
 no-cloud-kernel    debian ubuntu kali alpine opensuse
 minimal            ubuntu
 confirm-disk:      ubuntu
+raid:              ubuntu
+raid-disks:        ubuntu
+rebuild-raid       ubuntu
 root-size:         ubuntu
 boot-size:         ubuntu
 efi-size:          ubuntu
@@ -5577,6 +5585,7 @@ if is_in_container; then
     error_and_exit "Not Supported OS in Container.\nPlease use https://github.com/LloydAsp/OsMutation"
 fi
 
+unset raid_level raid_disks raid_rebuild rd_live rd_requested rd_old
 unset disk_guard disk_preview confirm_disk target_given cross_disk dg_id dg_hash dg_count
 preview_requested=0
 for arg in "$@"; do
@@ -5672,6 +5681,7 @@ while true; do
         break
         ;;
     *)
+        case "$1" in --raid|--raid-disks|--rebuild-raid) rd_requested=1 ;; esac
         OPTS2_ARR+=("$1")
         case ",$long_opts," in
             *",${1#--}:,"*) OPTS2_ARR+=("$2"); shift ;;
@@ -5717,7 +5727,7 @@ else
     init_basearch
     init_confhome
 
-    if ! is_use_kexec; then
+    if [ -z "$rd_requested" ] && ! is_use_kexec; then
         init_bootloader_facts
     fi
 
@@ -5734,7 +5744,7 @@ eval set -- "$OPTS2_STR"
 while true; do
     if [ "$disk_preview" = 1 ]; then
         case "$1" in
-            -- | --target-disk | --confirm-disk | --ci | --installer | --iso | --root-size | --boot-size | --efi-size | --data-size | --data-mount) ;;
+            -- | --raid | --raid-disks | --rebuild-raid | --target-disk | --confirm-disk | --ci | --installer | --iso | --root-size | --boot-size | --efi-size | --data-size | --data-mount) ;;
             *)
                 case ",$long_opts," in
                     *",${1#--}:,"*) shift 2 ;;
@@ -6015,6 +6025,18 @@ EOF
         esac
         shift 2
         ;;
+    --raid)
+        [ -z "$raid_level" ] && [ -n "$2" ] || error_and_exit 'Invalid or repeated --raid'
+        raid_level=$2
+        shift 2 ;;
+    --raid-disks)
+        [ -z "$raid_disks" ] && [ -n "$2" ] || error_and_exit 'Invalid or repeated --raid-disks'
+        raid_disks=$2
+        shift 2 ;;
+    --rebuild-raid)
+        [ -z "$raid_rebuild" ] || error_and_exit 'Repeated --rebuild-raid'
+        raid_rebuild=1
+        shift ;;
     --confirm-disk)
         [ -z "$confirm_disk" ] && [ -n "$2" ] || error_and_exit 'Invalid or repeated --confirm-disk.'
         confirm_disk=$2
@@ -6082,7 +6104,7 @@ if [ "$distro" = ubuntu ] && [ "$releasever" = 24.04 ] && [ "$basearch" = x86_64
     guarded_ubuntu=1
 else
     guarded_ubuntu=0
-    [ -z "$disk_preview$confirm_disk" ] || error_and_exit 'Disk protection requires Ubuntu 24.04 x86_64 cloud installation.'
+    [ -z "$disk_preview$confirm_disk$rd_requested" ] || error_and_exit 'Disk protection requires Ubuntu 24.04 x86_64 cloud installation.'
 fi
 if [ "$guarded_ubuntu" = 1 ] || [ "$custom_partition" = 1 ]; then
     custom_bundle_dir=$(dirname "$THIS_SCRIPT")
@@ -6109,7 +6131,32 @@ if [ "$guarded_ubuntu" = 1 ] || [ "$custom_partition" = 1 ]; then
     [ "$guarded_ubuntu" = 1 ] || error_and_exit 'Unsupported protected target.'
     grep -qx '# DISK_GUARD_API=1' "$custom_bundle_dir/trans.sh" || error_and_exit 'Missing disk guard runtime.'
     . "$custom_bundle_dir/disk-guard.sh"
-    dg_preflight || error_and_exit 'Disk safety check failed. Installation stopped.'
+    if [ "$rd_requested" = 1 ]; then
+        [ -s "$custom_bundle_dir/raid-layout.sh" ] && grep -qx '# RAID_API=1' "$custom_bundle_dir/trans.sh" ||
+            error_and_exit 'Missing RAID module or runtime mismatch'
+        . "$custom_bundle_dir/raid-layout.sh"
+        part_boot_size=${part_boot_size:-2GiB}
+        raid_preflight || error_and_exit 'RAID preflight failed. Check both disks, array health and options.'
+        if [ "$disk_preview" != 1 ]; then
+            username=${username:-root}
+            [ -n "$password$ssh_keys" ] || error_and_exit 'Unattended RAID requires --password or --ssh-key'
+            if ! is_use_kexec; then
+                if ! is_efi; then
+                    boot_parent=$(lsblk -snro NAME,TYPE "$(findmnt -nro SOURCE -T /boot)" | awk '$2=="disk"{print $1;exit}')
+                    [ -n "$boot_parent" ] || error_and_exit 'Cannot identify current BIOS boot disk'
+                    raid_primary=$xda
+                    xda=$boot_parent
+                fi
+                init_bootloader_facts
+                if ! is_efi; then
+                    xda=$raid_primary
+                    is_use_local_grub || error_and_exit 'BIOS RAID requires GRUB'
+                fi
+            fi
+        fi
+    else
+        dg_preflight || error_and_exit 'Disk safety check failed. Installation stopped.'
+    fi
     if [ "$disk_preview" = 1 ]; then exit 0; fi
     # Pin upstream auxiliary files to the exact base used for this bundle.
     custom_upstream_commit=$(cat "$custom_bundle_dir/UPSTREAM_COMMIT")
@@ -6301,6 +6348,15 @@ if is_need_boot_vmlinuz; then
         fi
     fi
 
+    if [ -n "$raid_level" ] && ! is_use_kexec; then
+        if is_efi; then
+            cp_boot_files_to_dir "$efi_dir/EFI/reinstall"
+            dir=/EFI/reinstall/
+        elif is_boot_in_separate_partition; then
+            cp_boot_files_to_dir /boot
+            dir=/
+        fi
+    fi
     vmlinuz=${dir}reinstall-vmlinuz
     initrd=${dir}reinstall-initrd
     firmware=${dir}reinstall-firmware
@@ -6472,6 +6528,7 @@ menuentry "$(get_entry_name)" --unrestricted {
     # set gfxpayload=keep
     # terminal_output gfxterm 在 vultr 上会花屏
     # terminal_output console
+    $(if [ -n "$raid_level" ] && ! is_efi; then echo "insmod mdraid1x"; fi)
     search --no-floppy --file --set=root $vmlinuz
     $linux_cmd $vmlinuz $cmdline
     $([ -n "$initrds" ] && echo "$initrd_cmd $initrds")

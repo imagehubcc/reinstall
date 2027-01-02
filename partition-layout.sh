@@ -333,6 +333,10 @@ cp_fstab_line() {
 
 # Map the validated layout to devices; fallback keeps legacy single-device callers.
 cp_data_devices() {
+    if [ -n "${raid_level:-}" ]; then
+        if [ -n "${rd_data:-}" ]; then printf '%s\n' "$rd_data"; fi
+        return 0
+    fi
     local num point start end
     if [ -n "${p_data_plan:-}" ]; then
         while IFS=: read -r num point start end; do

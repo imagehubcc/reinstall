@@ -94,7 +94,7 @@ dg_resolve() {
     fp=$(dg_fingerprint "$match" "$dg_id") || return 1
     [ "$fp" = "$dg_hash" ] || { dg_fail 'Hardware identity or size changed'; return 1; }
     dg_writable "$match" || { dg_fail 'Read-only disk'; return 1; }
-    dg_check_members "$match" || return 1
+    if [ "${1:-}" != identity ]; then dg_check_members "$match" || return 1; fi
     printf '%s\n' "$match"
 }
 
