@@ -18,15 +18,25 @@ $drives=@(Get-VMHardDiskDrive -VM $vm | Where-Object {$_.Path -in $paths})
 $i=[int]$env:REINSTALL_HV_INDEX
 $expected=if($i -eq 0){@($paths[0],$paths[1])}else{@($paths[$i+1])}
 if(Compare-Object @($drives.Path) $expected){throw 'Unexpected member disks'}
+# The seed DVD can occupy SCSI location 1 even after ejecting the ISO.
+# Preserve the two real member slots independently of the remaining drives.
+$record=Join-Path $dir 'member-slots.json'
+if($i -eq 0){
+    $slots=foreach($j in 0,1){
+        $d=$drives | Where-Object Path -eq $paths[$j]
+        [pscustomobject]@{type=[string]$d.ControllerType; number=$d.ControllerNumber; slot=$d.ControllerLocation}
+    }
+    $slots | ConvertTo-Json | Set-Content -LiteralPath $record
+}
+$slots=Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
+if($slots.Count -ne 2){throw 'Missing member slot data'}
 if($i -lt 2){[IO.File]::Copy($paths[$i],$paths[$i+2],$false)}
 $drives | Remove-VMHardDiskDrive
-$ctl=if($vm.Generation -eq 1){'IDE'}else{'SCSI'}
-if($i -lt 2){
-    Add-VMHardDiskDrive -VM $vm -ControllerType $ctl -ControllerNumber 0 -ControllerLocation 0 -Path $paths[$i+2]
-}else{
-    foreach($j in 0,1){
-        Add-VMHardDiskDrive -VM $vm -ControllerType $ctl -ControllerNumber 0 -ControllerLocation $j -Path $paths[$j]
-    }
+foreach($j in 0,1){
+    if($i -lt 2 -and $j -ne 0){continue}
+    $file=if($i -lt 2){$paths[$i+2]}else{$paths[$j]}
+    $slot=$slots[$j]
+    Add-VMHardDiskDrive -VM $vm -ControllerType $slot.type -ControllerNumber $slot.number -ControllerLocation $slot.slot -Path $file
 }
 Start-VM -VM $vm | Out-Null
 '''
