@@ -5,6 +5,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -38,7 +39,7 @@ CREATE_VM = r"""
 $name=$env:REINSTALL_HV_NAME
 $disk=$env:REINSTALL_HV_DISK
 if (Get-VM -Name $name -ErrorAction SilentlyContinue) { throw "VM already exists: $name" }
-$network=Get-VMSwitch -Name 'Default Switch'
+$network=Get-VMSwitch -Name $env:REINSTALL_HV_SWITCH
 $cross=$env:REINSTALL_HV_CROSS -eq 'True'
 if ($cross) { Resize-VHD -Path $disk -SizeBytes 40GB }
 else { Resize-VHD -Path $disk -SizeBytes 32GB }
@@ -102,12 +103,13 @@ class HyperV(VM):
         self.prepare_guard = (
             'test "$(systemd-detect-virt)" = microsoft\n'
             f'test "$(hostname)" = {self.hostname}\n'
-            'test "$(lsblk -e 2 -dn -o TYPE | grep -cx disk)" = 1')
+            'test "$(lsblk -e 2 -dn -o TYPE | grep -cx disk)" = {count}')
         self.port = 22
         self.vm_id = None
         self.addresses = []
         self.last_lookup = 0
         self.cross = False
+        self.network = None
 
     def setup(self):
         private = Ed25519PrivateKey.generate()
@@ -122,6 +124,14 @@ class HyperV(VM):
                            'ssh_authorized_keys': [public.decode()]}]}
         files = {'user-data': '#cloud-config\n' + json.dumps(seed) + '\n',
                  'meta-data': 'instance-id: ' + secrets.token_hex(16) + '\n'}
+        if self.network:
+            files['network-config'] = json.dumps({
+                'version': 2, 'ethernets': {'eth0': {
+                    'addresses': [str(self.address) + '/24'],
+                    'routes': [{'to': 'default', 'via': str(self.network[1])}],
+                    'nameservers': {'addresses': [str(server) for server in self.dns]},
+                }}
+            })
         iso = pycdlib.PyCdlib()
         iso.new(interchange_level=3, joliet=3, rock_ridge='1.09', vol_ident='CIDATA')
         for name, config in files.items():
@@ -141,7 +151,7 @@ class HyperV(VM):
             shutil.copyfileobj(src, dst, length=4 * 1024 * 1024)
         self.vm_id = str(uuid.UUID(powershell(
             CREATE_VM, NAME=self.name, DISK=disk, WORK=self.work, SEED=self.work / 'seed.iso',
-            CROSS=self.cross, GENERATION=1 if self.firmware == 'bios' else 2)))
+            CROSS=self.cross, SWITCH=self.switch, GENERATION=1 if self.firmware == 'bios' else 2)))
         self.note(f'{self.firmware}: started {self.name}')
 
     def is_running(self):
@@ -153,7 +163,9 @@ class HyperV(VM):
 
     def ssh(self, command, data=None, timeout=60, check=True):
         now = time.monotonic()
-        if not self.addresses or now - self.last_lookup > 15:
+        if self.network:
+            self.addresses = [str(self.address)]
+        elif not self.addresses or now - self.last_lookup > 15:
             self.addresses = powershell(ADDRESS, NAME=self.name).splitlines()
             self.last_lookup = now
         output = 'No IPv4 address for guest adapter'
@@ -187,7 +199,7 @@ class HyperV(VM):
         return 255, output
 
     def disk_paths(self):
-        _, rows = self.ssh("lsblk -bdnro NAME,SIZE,TYPE | grep -Ev '^(nbd|loop|zram|ram)[0-9]'")
+        _, rows = self.ssh("lsblk -e 2 -bdnro NAME,SIZE,TYPE | grep -Ev '^(nbd|loop|zram|ram)[0-9]'")
         disks = [line.split() for line in rows.splitlines() if line.endswith(' disk')]
         if len(disks) != 3:
             raise RuntimeError(f'Unexpected guest disk inventory: {disks}')
@@ -195,11 +207,11 @@ class HyperV(VM):
         return devices[40 << 30], devices[32 << 30], devices[512 << 20]
 
     def setup_disks(self):
+        self.prepare_guard = self.prepare_guard.format(count=3 if self.cross else 1)
         if not self.cross:
             return self.target_disk
         original, target, data = self.disk_paths()
         self.target_disk = target
-        self.prepare_guard = self.prepare_guard.replace('= 1', '= 3')
         self.entry_options += ' --confirm-disk ' + target.split('/')[-1]
         script = self.prepare_guard + r'''
 test "$(findmnt -n -o SOURCE /)" = "$old"1
@@ -208,6 +220,16 @@ test "$(blockdev --getsize64 "$data")" = 536870912
 cd /root/ci-source
 dd if=/dev/urandom of=/root/preserved.bin bs=1M count=2 status=none
 printf 'label: gpt\n,\n' | sfdisk "$data"
+udevadm settle
+# Only the disposable witness disk is used for this rejection fixture.
+mdadm --create /dev/md127 --metadata=1.2 --level=1 --raid-devices=2 --force --run "$data"1 missing
+udevadm settle
+mdadm --stop /dev/md127
+udevadm settle
+if bash reinstall.sh ubuntu 24.04 --dry-run --target-disk "$data" >/root/member.log 2>&1; then exit 1; fi
+cat /root/member.log
+grep -F 'linux_raid_member' /root/member.log
+mdadm --zero-superblock "$data"1
 udevadm settle
 mkfs.ext4 -q "$data"1
 mount "$data"1 /mnt
@@ -226,12 +248,16 @@ sfdisk --disk-id "$target" "$(cat /proc/sys/kernel/random/uuid)"
 udevadm settle
 if bash reinstall.sh ubuntu 24.04 --dry-run --target-disk "$target" --confirm-disk wrong >/root/mismatch.log 2>&1; then exit 1; fi
 grep -F 'must match' /root/mismatch.log
-digest=$(sha256sum "$target" | cut -d' ' -f1)
+# Capture both GPTs, the start of the partition and any boot records.
+table_hash() {
+    { head -c 4194304 "$target"; dd if="$target" bs=1M skip=32764 count=4 status=none; } | sha256sum
+}
+digest=$(table_hash)
 preview "$target" | tee /root/preview.log
 grep -F 'DRY RUN' /root/preview.log
 grep -F 'DATA /home' /root/preview.log
 test ! -e /reinstall-tmp
-test "$digest" = "$(sha256sum "$target" | cut -d' ' -f1)"
+test "$digest" = "$(table_hash)"
 test "$before" = "$(sha256sum "$data" | cut -d' ' -f1)"
 echo "BASELINE $before $(sha256sum /root/preserved.bin | cut -d' ' -f1) $(sfdisk --disk-id "$old")"
 '''
@@ -239,13 +265,14 @@ echo "BASELINE $before $(sha256sum /root/preserved.bin | cut -d' ' -f1) $(sfdisk
         _, output = self.ssh('bash -s', setup.encode(), timeout=240)
         _, self.data_hash, self.old_hash, self.old_id = output.strip().splitlines()[-1].split()
         self.evidence.update(witness_sha256=self.data_hash, original_file_sha256=self.old_hash,
-                             preview_and_duplicate_rejection=True, target_before=target)
+                             preview_and_duplicate_rejection=True, raid_member_rejected=True, target_before=target)
         self.note(f'{self.firmware}: dry run, duplicate ID and partition rejection verified')
         return original
 
     def before_first_boot(self):
         if self.cross:
             _, self.target_disk, data = self.disk_paths()
+            self.ssh(f'grep -Fq "Disk safety: verified {self.target_disk} before wipe" /reinstall.log')
             _, value = self.ssh(f'blkid -s PTUUID -o value {self.target_disk}')
             self.target_id = value.strip()
             if not self.target_id or self.target_id.lower() == self.old_id.lower():
@@ -345,6 +372,11 @@ def verify_guest(firmware, args, work, revision):
     vm = None
     try:
         vm = HyperV(firmware, args.source, directory, args.layout, args.base, revision, args.force_cn)
+        vm.network = args.network
+        vm.switch = args.switch
+        vm.dns = args.dns
+        if vm.network:
+            vm.address = vm.network[10 if firmware == 'bios' else 11]
         vm.cross = args.cross_disk
         vm.evidence = result
         vm.setup()
@@ -379,8 +411,15 @@ def main():
                         help='Force China mode and verify effective Ubuntu security mirror')
     parser.add_argument('--cross-disk', action='store_true',
                         help='Use separate 40 GiB original, 32 GiB target and 512 MiB witness disks')
+    parser.add_argument('--switch', default='Default Switch', help='Existing dedicated test switch')
+    parser.add_argument('--network', type=ipaddress.IPv4Network, help='Dedicated /24, gateway .1, guests .10 and .11')
+    parser.add_argument('--dns', type=ipaddress.IPv4Address, action='append', help='Static network DNS (repeatable)')
     parser.add_argument('--serial', action='store_true', help='Run one VM at a time')
     args = parser.parse_args()
+    if args.switch != 'Default Switch' or args.network or args.dns:
+        if (args.switch == 'Default Switch' or not args.network or not args.network.is_private
+                or args.network.prefixlen != 24 or not args.dns):
+            parser.error('Use --switch, --network and --dns together for a dedicated private /24.')
     if os.name != 'nt' or not ctypes.windll.shell32.IsUserAnAdmin():
         parser.error('Run this script from an administrator PowerShell on a Windows Hyper-V host.')
     args.root = args.root.resolve()
@@ -392,8 +431,8 @@ def main():
         if ($base.VhdType -eq 'Differencing' -or $base.Size -gt 32GB -or $base.Attached) {
             throw 'Use a detached, standalone cloud disk of at most 32 GiB.'
         }
-        Get-VMSwitch -Name 'Default Switch' | Out-Null
-    """, BASE=args.base)
+        Get-VMSwitch -Name $env:REINSTALL_HV_SWITCH | Out-Null
+    """, BASE=args.base, SWITCH=args.switch)
     if state:
         print(state)
     revision = subprocess.check_output(

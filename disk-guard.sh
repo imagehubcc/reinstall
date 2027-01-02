@@ -7,7 +7,7 @@ dg_fail() {
 
 dg_disks() {
     local rows
-    rows=$(lsblk -dnro NAME,TYPE) || return 1
+    rows=$(lsblk -e 2 -dnro NAME,TYPE) || return 1
     printf '%s\n' "$rows" | awk '$2=="disk" && $1 !~ /^(nbd|loop|zram|ram)[0-9]+$/ {print $1}'
 }
 
@@ -118,7 +118,7 @@ dg_preflight() {
     disks=$(dg_disks) || return 1
     [ -n "$disks" ] || return 1
     dg_count=$(printf '%s\n' "$disks" | wc -l)
-    lsblk -d -o NAME,TYPE,SIZE,MODEL,SERIAL,WWN,PTUUID || return 1
+    lsblk -e 2 -d -o NAME,TYPE,SIZE,MODEL,SERIAL,WWN,PTUUID || return 1
     if ! is_in_liveos; then
         source=$(findmnt -nro SOURCE /) || return 1
         roots=$(lsblk -snro NAME,TYPE "${source%%\[*}" | awk '$2=="disk" {print $1}' | sort -u)
@@ -158,11 +158,11 @@ dg_preflight() {
     else
         echo "Ubuntu default layout ($mode): system and boot partitions on /dev/$xda"
     fi
-    if [ -n "${confirm_disk:-}" ]; then dg_confirm || return 1; fi
     if [ "${disk_preview:-0}" = 1 ]; then
+        if [ -n "${confirm_disk:-}" ]; then dg_confirm || return 1; fi
         echo 'DRY RUN: no installation prepared'
         return 0
     fi
-    if [ -z "${confirm_disk:-}" ]; then dg_confirm || return 1; fi
+    dg_confirm || return 1
     disk_guard=1
 }

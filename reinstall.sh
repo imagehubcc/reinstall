@@ -5578,6 +5578,10 @@ if is_in_container; then
 fi
 
 unset disk_guard disk_preview confirm_disk target_given cross_disk dg_id dg_hash dg_count
+preview_requested=0
+for arg in "$@"; do
+    if [ "$arg" = --dry-run ]; then preview_requested=1; fi
+done
 
 # 整理参数
 # Normalize the paired data syntax before getopt permutes positional arguments.
@@ -5688,6 +5692,11 @@ if ! OPTS2_STR=$(
     exit 1
 fi
 
+# Do not install if a malformed option accidentally consumed the preview flag.
+if [ "$preview_requested" = 1 ] && [ "$disk_preview" != 1 ]; then
+    error_and_exit 'Missing argument before --dry-run.'
+fi
+
 # 初始化重要变量
 # Preview must not install mokutil, create temporary directories or probe mirrors.
 if [ "$disk_preview" = 1 ]; then
@@ -5700,7 +5709,6 @@ else
         error_and_exit "Please disable secure boot first."
     fi
 
-    # 初始化重要变量
     # wmic 随时会用到
     # wmic 需要下载 wmic.ps1，需要从 confhome 得到，要先将 confhome 改成国内
     # 而 wmic.ps1 又放在 $tmp 目录，因此要先创建临时目录
@@ -5719,7 +5727,6 @@ else
 
     # 安装必备组件
     install_pkg curl grep
-
 fi
 
 eval set -- "$OPTS2_STR"

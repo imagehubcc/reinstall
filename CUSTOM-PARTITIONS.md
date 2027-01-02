@@ -54,6 +54,8 @@ python tests/install_hyperv.py --ref HEAD
 
 跨盘回归使用 `python tests/install_hyperv.py --ref HEAD --force-cn --cross-disk`。每台新虚拟机挂载 40 GiB 原系统盘、32 GiB 目标盘和 512 MiB 数据盘，核对原系统样本文件、数据盘整盘 SHA-256 和新系统 PTUUID。先观察自然启动结果。若 BIOS 仍进入原系统，测试会关机后仅交换本轮两块 IDE 测试盘的顺序，再验证重启和冷启动。报告中 `boot_selection` 区分自动与手动选盘。
 
+默认交换机无法出网时，可以使用已有的专用内部交换机和 NAT，追加 `--switch TEST --network 172.26.237.0/24 --dns 223.5.5.5`。请替换为实际交换机、独立网段与 DNS，网关为 .1，测试机使用 .10 与 .11，不能与其他设备或测试轮次共用这两个地址。测试驱动不创建或删除宿主机网络。
+
 日常重跑只需执行第二行。`--ref` 可传提交号或分支名。脚本锁定该提交后用 `git archive` 导出源码，
 未提交的改动不会送入虚拟机。也可以从可信的维护检出运行测试驱动，以 `--source` 指向另一个候选检出。
 
