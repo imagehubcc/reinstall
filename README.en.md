@@ -42,7 +42,7 @@ sudo bash reinstall.sh ubuntu 24.04 --target-disk /dev/sdb --boot-size 2GiB --dr
 
 The preview checks disk selection and layout without downloads, boot changes or disk writes. It estimates a 2 GiB temporary installer. Remove `--dry-run` to prepare installation. Select a whole device or a `/dev/disk/by-id/` link. The default is the unique disk backing root. On multi-disk hosts type the device name to confirm. For automation, `--target-disk /dev/sdb --confirm-disk sdb` skips only that prompt.
 
-The installer rechecks disk count, PTUUID, size and available hardware identifiers. It refuses ambiguous or changed targets, partitions and detected RAID, LVM, ZFS, Btrfs or LUKS members. Blank disks require unique hardware identity. Software RAID creation is unsupported. Only the target is repartitioned. Boot preparation can modify the original system and EFI boot entries. Keep console access and check firmware priority, particularly with BIOS. Other installation paths do not have these checks.
+The installer rechecks disk count, PTUUID, size and available hardware identifiers. It refuses ambiguous or changed targets, partitions and detected RAID, LVM, ZFS, Btrfs or LUKS members. Blank disks require unique hardware identity. Use the dedicated two-disk mode below for Linux MD. Only the target is repartitioned. Boot preparation can modify the original system and EFI boot entries. Keep console access and check firmware priority, particularly with BIOS. Other installation paths do not have these checks.
 
 ## Partition options
 
@@ -88,10 +88,23 @@ Sizes accept positive integers in MiB/GiB/TiB, MB/GB/TB, or binary aliases M/G/T
 
 **Custom partitions currently support only Linux-to-Ubuntu 24.04 x86_64 cloud-image installation.** Without custom partition options, the original upstream script’s default installation behavior and features apply.
 
-Custom layouts do not support other OS versions, ARM, Windows entry points, ISO installation, LVM, software RAID, array creation or reconfiguration, encryption, or preserving existing partitions.
+Custom layouts do not support other OS versions, ARM, Windows entry points, ISO installation, LVM, hardware RAID reconfiguration, encryption, or preserving existing partitions.
 
 See the [Chinese README](README.md), [partition and maintenance guide](CUSTOM-PARTITIONS.md), [validation scope](VPS-VALIDATION.md), and [upstream documentation](https://github.com/bin456789/reinstall#readme).
 
 ## Upstream updates
 
 Maintainers merge upstream changes on a candidate branch and update `main` after regression checks and full BIOS and UEFI reinstall and boot tests pass.
+
+## Two-disk Linux software RAID
+
+Linux to Ubuntu 24.04 x86_64 cloud images only. Install `mdadm` on the source OS. Allow at least 4 GiB RAM for staging. **Both selected disks are erased without confirmation.** Preview the layout first.
+
+```sh
+sudo bash reinstall.sh ubuntu 24.04 --raid 0 --raid-disks /dev/sda,/dev/sdb \
+  --rebuild-raid --ssh-key ~/.ssh/id_ed25519.pub --root-size 100GiB --data-size rest /data --dry-run
+```
+
+Remove `--dry-run` and supply a key or password to prepare installation. Reboot after successful preparation. Choose `--raid 0` or `--raid 1`. Existing healthy arrays require `--rebuild-raid`. Use `--raid same --rebuild-raid` to infer both disks and the level from a direct MD root. To remove an array, use `--raid none --raid-disks /dev/sda,/dev/sdb --target-disk /dev/sda --rebuild-raid`. This also clears the other disk.
+
+Sizes are logical capacities. Each MD layout mirrors `/boot` (default 2 GiB), installs GRUB on both BIOS disks or uses separate UEFI ESPs, and applies the chosen level to root and data. A RAID0 root requires both disks. No data migration, degraded source, nested arrays or LVM.

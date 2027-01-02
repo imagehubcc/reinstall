@@ -97,3 +97,14 @@ python3 tools/build-bundle.py
 发布包位于 `dist/`，包含提交信息及 SHA-256 清单；未提交工作区的包标记为开发版。
 使用同一版本的入口、安装脚本、分区模块和 `UPSTREAM_COMMIT`，勿只下载入口脚本。
 临时目录和打包产物不提交到仓库。
+
+### 双盘 MD 回归
+
+在上述管理员环境中对同一提交分别执行以下命令。每次创建两台全新虚拟机，每台有两块系统测试盘和两块独立数据阵列成员盘。
+
+```powershell
+python tests/install_hyperv.py --ref HEAD --raid 0 --force-cn
+python tests/install_hyperv.py --ref HEAD --raid 1 --force-cn
+```
+
+第一组覆盖新建 RAID0、同级重建、转 RAID1、分别仅从一块成员盘的副本启动、恢复原盘对、解除阵列。第二组覆盖新建 RAID1、同级重建、转 RAID0。检查每次安装后的挂载、内核维护重启、冷启动和独立数据盘整盘哈希。降级测试从关机且同步完成的原盘分别复制，禁止将分开写入的降级副本重新组成阵列。保留各轮 `result.json` 和安装日志。

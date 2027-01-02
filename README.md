@@ -1,6 +1,6 @@
 # reinstall 自定义分区增强版
 
-基于 [bin456789/reinstall](https://github.com/bin456789/reinstall)，增加 Ubuntu 24.04 x86_64 自定义 GPT 分区功能，保留官方提交历史。
+基于 [bin456789/reinstall](https://github.com/bin456789/reinstall)，增加 Ubuntu 24.04 x86_64 自定义分区和双盘软件 RAID 功能，保留官方提交历史。
 
 [![Custom partitions](https://github.com/imagehubcc/reinstall/actions/workflows/custom-partitions.yml/badge.svg)](https://github.com/imagehubcc/reinstall/actions/workflows/custom-partitions.yml)
 
@@ -14,9 +14,9 @@
 - 自动识别 BIOS/UEFI：UEFI 默认创建 512MiB EFI 分区；BIOS 创建 1MiB BIOS-GRUB 保留分区。
 - 清盘前检查参数与容量，自动配置 UUID 挂载和引导。
 
-自定义分区目前仅支持 **Linux → Ubuntu 24.04 x86_64 云镜像安装**。使用普通 GPT 分区，root/boot/data 为 ext4，EFI 为 FAT32。
-不支持新增参数的场景：其他发行版或版本、ARM、Windows 入口、ISO 安装、LVM、软件 RAID、阵列创建或调整、加密及保留已有分区。
-**不传分区参数时沿用上游默认布局，Ubuntu 24.04 x86_64 云镜像安装仍执行磁盘保护**；其他系统及用法参阅 [上游文档](https://github.com/bin456789/reinstall#readme)。
+自定义分区目前仅支持 **Linux → Ubuntu 24.04 x86_64 云镜像安装**。使用 GPT 分区，root/boot/data 为 ext4，EFI 为 FAT32。
+不支持新增参数的场景：其他发行版或版本、ARM、Windows 入口、ISO 安装、LVM、硬件阵列调整、加密及保留已有分区。
+**不传 RAID 和分区参数时沿用上游默认布局，Ubuntu 24.04 x86_64 云镜像安装仍执行磁盘保护**；其他系统及用法参阅 [上游文档](https://github.com/bin456789/reinstall#readme)。
 
 ## 使用
 
@@ -101,8 +101,34 @@ sudo bash reinstall.sh ubuntu 24.04 --target-disk /dev/sdb --boot-size 2GiB --dr
 
 - `--dry-run` 只检查选盘和布局，不下载镜像、不改引导、不写分区表。临时安装区按 2 GiB 估算，实际安装会按镜像重算。确认后去掉该参数。
 - `--target-disk` 指定一块整盘，可用设备名或 `/dev/disk/by-id/` 链接。省略时自动查找根分区所在的唯一磁盘。多盘时需输入目标盘名（如 `sdb`）确认。无人值守可显式配对 `--target-disk /dev/sdb --confirm-disk sdb`，仅跳过清盘确认。
-- 安装环境重新核对磁盘数量、分区表 ID、容量及可读的硬件标识。标识冲突、目标变化、分区设备或检测到 RAID、LVM、ZFS、Btrfs、LUKS 等签名时停止。空盘需有可唯一识别的硬件标识。不能创建软件 RAID。
+- 安装环境重新核对磁盘数量、分区表 ID、容量及可读的硬件标识。标识冲突、目标变化、分区设备或检测到 RAID、LVM、ZFS、Btrfs、LUKS 等签名时停止。空盘需有可唯一识别的硬件标识。双盘重建请使用下方专用参数。
 - 目标盘会全部重建，`rest` 只使用该盘空间。跨盘安装会使用原系统的引导配置，可能修改 EFI 启动项，不迁移其他磁盘的挂载配置。**BIOS 可能仍启动原系统**，请准备带外控制台并确认固件优先启动新盘。其他安装方式不适用上述保护。
+
+## 双盘软件 RAID
+
+仅支持 Linux 原生 MD 双盘 RAID0 / RAID1。原系统需有 `mdadm`，建议至少 4 GiB 内存。使用完整仓库，先用 `lsblk` 和 `cat /proc/mdstat` 核对磁盘。**两块选中盘的所有分区都会重建，包括原数据分区。脚本不再询问是否清盘。**
+
+例如，将双盘 RAID1 改为 RAID0，根分区 100 GiB，剩余空间挂载到 `/data`。以下命令仅预演，去掉 `--dry-run` 并提供自己的登录凭据后执行，准备成功后重启。
+
+```sh
+sudo bash reinstall.sh ubuntu 24.04 \
+  --raid 0 --raid-disks /dev/sda,/dev/sdb --rebuild-raid \
+  --username root --ssh-key ~/.ssh/id_ed25519.pub \
+  --root-size 100GiB --data-size rest /data --dry-run
+```
+
+| 目标 | 参数示例 |
+|---|---|
+| 两块普通盘新建 RAID1 | `--raid 1 --raid-disks /dev/sda,/dev/sdb` |
+| RAID0 改 RAID1 | `--raid 1 --raid-disks /dev/sda,/dev/sdb --rebuild-raid` |
+| 继承根阵列级别和成员盘，重新分区 | `--raid same --rebuild-raid` |
+| 解除阵列，仅在第一块盘装系统，另一块清空 | `--raid none --raid-disks /dev/sda,/dev/sdb --rebuild-raid --target-disk /dev/sda` |
+
+- 提供 `--ssh-key` 或 `--password`，默认用户为 root。无需 `--confirm-disk`。只有 `same` 可以自动选盘，且要求根文件系统直接位于完整双盘 MD 上。
+- 已有阵列须指定 `--rebuild-raid`。只支持健康、同步完成的两盘阵列。缺盘、成员跨出所选范围、设备身份变化等情况会直接退出。重建不会迁移原数据或继承原分区大小。
+- 根和数据分区按阵列可用容量指定大小。默认根使用 `rest`，也可使用下方自定义分区参数。两盘容量不同时按较小盘计算。RAID0 任一盘损坏都会导致系统不可用。
+- 双盘阵列固定使用独立 RAID1 `/boot`（默认 2 GiB，可调大小，不能设为 0）。BIOS 两盘均安装 GRUB，UEFI 每盘独立 ESP。固件能否在缺盘时自动切换启动盘取决于机器配置。
+- 镜像暂存内存，Alpine 需要至少 2 GiB 可用内存。此模式不支持硬件 RAID 级别切换、LVM、嵌套阵列或在线转换。
 
 ## 分区参数
 

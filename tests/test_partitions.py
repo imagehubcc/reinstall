@@ -68,6 +68,7 @@ class Partitions(unittest.TestCase):
 
     def test_raid_capacity(self):
         base = '''
+. ./disk-guard.sh
 . ./raid-layout.sh
 xda=sda rdb=nvme0n1 part_boot_size=2GiB
 blockdev() { if [ "$2" = /dev/sda ]; then echo 42949672960; else echo 34359738368; fi; }

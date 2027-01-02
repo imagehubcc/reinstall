@@ -6352,7 +6352,7 @@ if is_need_boot_vmlinuz; then
         if is_efi; then
             cp_boot_files_to_dir "$efi_dir/EFI/reinstall"
             dir=/EFI/reinstall/
-        elif is_boot_in_separate_partition; then
+        elif mountpoint -q /boot; then
             cp_boot_files_to_dir /boot
             dir=/
         fi

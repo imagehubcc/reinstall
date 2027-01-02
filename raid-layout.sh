@@ -123,7 +123,7 @@ raid_resolve() {
 }
 
 raid_preflight() {
-    local src md parents first second tmp
+    local src md parents="" first second tmp
     raid_options || { dg_fail 'Use --raid 0|1|same|none with two disks. same/none require --rebuild-raid. Only none takes --target-disk.'; return 1; }
     command -v mdadm >/dev/null || { dg_fail 'Install mdadm before using --raid'; return 1; }
     rd_inventory=$(dg_disks) || return 1
@@ -148,7 +148,7 @@ raid_preflight() {
     fi
     if [ "$raid_level" = none ]; then
         tmp=$(raid_disk "$xda") || return 1
-        if [ "$tmp" = "$second" ]; then second=$first first=$tmp; fi
+        if [ "$tmp" = "$second" ]; then second=$first; first=$tmp; fi
         [ "$tmp" = "$first" ] || return 1
     fi
     rd_id1=$(dg_ptuuid "$first") || return 1
@@ -159,7 +159,7 @@ raid_preflight() {
     [ "$xda" = "$first" ] && [ "$rdb" = "$second" ] || return 1
     rd_old=$(raid_snapshot) || return 1
     if [ "$raid_level" = none ] && [ -z "$rd_old" ]; then dg_fail 'No array to remove'; return 1; fi
-    echo "ERASE BOTH /dev/$xda /dev/$rdb. Existing MD members:"
+    echo "ERASE BOTH /dev/$xda /dev/$rdb. Existing MD members (A/B, partition, UUID, level, slot, metadata, sectors, start):"
     printf '%s\n' "${rd_old:-none}"
     raid_plan || return 1
     main_disk=${rd_id1:-blank} disk_guard=1 custom_partition=1
@@ -215,7 +215,7 @@ raid_plan() {
     end=$((pos + (p_boot + heads) * 2))
     rd_plan="2 /boot $pos $end $p_boot"
     pos=$end
-    root=$p_root rest=0
+    root=$p_root
     if [ "$root" = rest ]; then
         root=$((((cap * 2 - pos) / 2 - (p_data_count + 1) * heads) * step - p_data_fixed))
     fi
@@ -234,7 +234,10 @@ raid_plan() {
 $n $point $pos $end $size"
         pos=$end n=$((n + 1))
     done
-    echo "Target: $raid_level (none = single disk), boot mirrored for MD"
+    case "$raid_level" in
+        none) echo "Single disk /dev/$xda. /dev/$rdb will be cleared." ;;
+        *) echo "RAID$raid_level root and data, RAID1 /boot" ;;
+    esac
     echo "$rd_plan" | awk '{print $2, $5 " MiB"}'
 }
 

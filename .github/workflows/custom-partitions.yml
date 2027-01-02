@@ -7,6 +7,7 @@ on:
       - 'trans.sh'
       - 'partition-*.sh'
       - 'disk-guard.sh'
+      - 'raid-layout.sh'
       - 'tests/**'
       - 'tools/**'
       - 'UPSTREAM_COMMIT'
@@ -32,6 +33,7 @@ jobs:
           bash -n reinstall.sh
           bash -n trans.sh
           busybox ash -n trans.sh
+          busybox ash -n raid-layout.sh
           shellcheck -s bash disk-guard.sh partition-layout.sh partition-plan.sh tests/loop-layout.sh
           python3 tests/test_partitions.py
           PARTITION_SHELL='busybox ash' python3 tests/test_partitions.py

@@ -34,7 +34,7 @@ Start-VM -VM $vm | Out-Null
 
 def run_suite(vm, first, powershell):
     vm.wait('test -f /var/lib/cloud/instance/boot-finished && echo READY', 'READY', 900)
-    vm.ssh(vm.prepare_guard.format(count=4).join(['set -eu\n', '\ncommand -v mdadm']))
+    vm.ssh('set -eu\n' + vm.prepare_guard.format(count=4) + '\ncommand -v mdadm')
     def disks():
         _, out = vm.ssh('lsblk -e 2 -dnbr -o NAME,SIZE,TYPE')
         rows = [line.split() for line in out.splitlines() if line.endswith(' disk')]
@@ -160,6 +160,9 @@ echo CI_PREPARE_DONE
         vm.ssh('cat >/root/ci-prepare.sh', script.encode())
         vm.ssh('nohup bash /root/ci-prepare.sh >/root/ci-prepare.log 2>&1 </dev/null &')
         vm.wait('tail -15 /root/ci-prepare.log', 'CI_PREPARE_DONE', 600)
+        vm.note('IPv4 Address: ' + vm.addresses[0])
+        _, prep = vm.ssh('cat /root/ci-prepare.log')
+        (vm.work / (tag + '-prepare.log')).write_text(prep, encoding='utf-8')
         vm.ssh('nohup sh -c "sleep 2; reboot" >/dev/null 2>&1 </dev/null &')
         vm.use_installer_port()
         time.sleep(15)
