@@ -50,6 +50,39 @@ class Partitions(unittest.TestCase):
             self.assertIn(message, result.stderr)
         return result
 
+    def test_raid_cli(self):
+        base = '. ./raid-layout.sh\nraid_level=0 raid_disks=a,b\n'
+        for opts in ('', 'raid_level=1 raid_rebuild=1', 'raid_level=same raid_disks= raid_rebuild=1',
+                     'raid_level=none raid_rebuild=1 target_given=1'):
+            self.ok(base + opts + '\nraid_options')
+        for opts in ('raid_level=5', 'raid_disks=a,a', 'raid_disks=a,b,c', 'raid_disks=a,',
+                     'raid_level=none', 'raid_level=same', 'target_given=1', 'confirm_disk=b'):
+            self.bad(base + opts + '\nraid_options')
+
+    def test_raid_pairs(self):
+        base = '. ./raid-layout.sh\nraid_pairs <<EOF\nA 2 id raid1 0 1.2 1024 1\n'
+        self.ok(base + 'B 2 id raid1 1 1.2 1024 1\nEOF')
+        for row in ('', 'A 3 id raid1 1 1.2 1024 1', 'B 2 id raid1 0 1.2 1024 1',
+                    'B 2 other raid1 1 1.2 1024 1', 'B 2 id raid0 1 1.2 1024 1'):
+            self.bad(base + row + '\nEOF')
+
+    def test_raid_capacity(self):
+        base = '''
+. ./raid-layout.sh
+xda=sda rdb=nvme0n1 part_boot_size=2GiB
+blockdev() { if [ "$2" = /dev/sda ]; then echo 42949672960; else echo 34359738368; fi; }
+is_efi() { return 0; }
+'''
+        self.ok(base + 'raid_part "$rdb" 3; raid_part "$xda" 2', '/dev/nvme0n1p3\n/dev/sda2')
+        for level, root in [(0, 60408), (1, 30204), ('none', 38398)]:
+            out = self.ok(base + f'raid_level={level}\nraid_plan')
+            self.assertIn(f'/ {root} MiB', out)
+        self.bad(base + 'raid_level=1 part_root_size=31GiB\nraid_plan', 'capacity')
+        self.bad(base + 'raid_level=1 part_boot_size=0\nraid_plan', 'separate')
+        self.bad(base + 'raid_level=1 part_data_size=rest\nraid_plan', 'specify')
+        out = self.ok(base + 'raid_level=0 part_data_specs=1GiB:/home,rest:/opt part_root_size=10GiB\nraid_plan')
+        self.assertIn('/opt 49140 MiB', out)
+
     def test_unreadable_scsi_serial(self):
         self.ok("""
 . ./disk-guard.sh

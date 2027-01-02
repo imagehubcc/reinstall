@@ -46,7 +46,7 @@ raid_scan() {
             fi
             node=/dev/${dir##*/}
             [ -b "$node" ] || return 1
-            types=$(wipefs -n -i -o TYPE "$node") || return 1
+            types=$(wipefs --no-act --noheadings --output TYPE "$node") || return 1
             holder=$(ls -A "$dir/holders") || return 1
             if ! printf '%s\n' "$types" | grep -qw linux_raid_member; then
                 dg_check_signature "$node" "$types" || return 1
@@ -91,7 +91,7 @@ raid_check_active() {
         parent=$(lsblk -dnro PKNAME "/dev/${slave##*/}") || return 1
         case "${parent:-${slave##*/}}" in "$xda"|"$rdb") ;; *) return 1 ;; esac
     done
-    types=$(wipefs -n -i -o TYPE "/dev/$1") || return 1
+    types=$(wipefs --no-act --noheadings --output TYPE "/dev/$1") || return 1
     dg_check_signature "/dev/$1" "$types"
 }
 
@@ -277,7 +277,7 @@ EOF
 }
 
 raid_create() {
-    local disk disks n point start end size level a b dev idx=110 md opts label
+    local disk disks n point start end size level a b dev idx=110 opts label
     disks=$xda
     if [ "$raid_level" != none ]; then disks="$xda $rdb"; fi
     raid_plan || error_and_exit 'Invalid RAID layout'

@@ -36,7 +36,7 @@ def run_suite(vm, first, powershell):
     vm.wait('test -f /var/lib/cloud/instance/boot-finished && echo READY', 'READY', 900)
     vm.ssh(vm.prepare_guard.format(count=4).join(['set -eu\n', '\ncommand -v mdadm']))
     def disks():
-        _, out = vm.ssh('lsblk -dnbr -o NAME,SIZE,TYPE')
+        _, out = vm.ssh('lsblk -e 2 -dnbr -o NAME,SIZE,TYPE')
         rows = [line.split() for line in out.splitlines() if line.endswith(' disk')]
         if len(rows) != 4:
             raise RuntimeError('Unexpected disk set')
@@ -58,7 +58,7 @@ mdadm --stop /dev/md105
 sync''', timeout=180)
 
     def witness():
-        _, out = vm.ssh("lsblk -dnbr -o NAME,SIZE,TYPE | awk '$3==\"disk\" && ($2==536870912 || $2==805306368){print $2,$1}' | sort -n | while read size disk; do sha256sum /dev/$disk | cut -d' ' -f1; done", timeout=120)
+        _, out = vm.ssh("lsblk -e 2 -dnbr -o NAME,SIZE,TYPE | awk '$3==\"disk\" && ($2==536870912 || $2==805306368){print $2,$1}' | sort -n | while read size disk; do sha256sum /dev/$disk | cut -d' ' -f1; done", timeout=120)
         values = out.strip().splitlines()
         if len(values) != 2 or any(len(v) != 64 for v in values):
             raise RuntimeError('Witness missing')
@@ -144,7 +144,7 @@ test "$(cat "$sys/degraded" 2>/dev/null || echo 0)" = {int(degraded)}
             layout = '--root-size 12GiB --data-size rest --data-mount /home'
             mounts = [('/',12),('/boot',2),('/home',0)]
         script = f'''set -euo pipefail
-trap 'echo CI_INSTALL_FAILED' ERR
+trap 'if [ "$?" != 0 ]; then echo CI_INSTALL_FAILED; fi' EXIT
 test "$(systemd-detect-virt)" = microsoft
 cd /root/ci-source
 dry() {{ bash reinstall.sh ubuntu 24.04 --dry-run "$@"; }}
